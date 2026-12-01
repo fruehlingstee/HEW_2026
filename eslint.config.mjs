@@ -12,5 +12,6 @@ export default defineConfig([
     "coverage/**",
     "public/draco/**",
     "next-env.d.ts",
+    "src/generated/prisma/**",
   ]),
 ]);

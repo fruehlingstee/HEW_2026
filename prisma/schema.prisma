@@ -1,0 +1,540 @@
+// 表（model）は Issue #29〜#33 で足す。設計の元は統合DB案v4（PR #96）と補完案（PR #98）
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ===== #29 店舗・パーツ・アレルゲン =====
+
+/// パーツにアレルゲンがどう関わるか。contains＝含む、may_contain＝同じ設備で作っている
+enum AllergenContainsType {
+  contains
+  may_contain
+
+  @@map("allergen_contains_type")
+}
+
+/// 店舗。すべての業務データの基点
+model Store {
+  id                String   @id @default(cuid())
+  slug              String   @unique
+  name              String
+  timezone          String
+  isActive          Boolean  @default(true) @map("is_active")
+  /// 店舗の注記（同じ設備での製造など）。注文確認画面と製造指示書に出す
+  contaminationNote String?  @map("contamination_note")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  parts            Part[]
+  designs          Design[]
+  orders           Order[]
+  weeklyCapacities StoreWeeklyCapacity[]
+  dailyCapacities  DailyCapacity[]
+
+  @@map("stores")
+}
+
+/// 商品・飾りのマスタ。在庫数は持たない。is_active で新規利用だけを止め、過去の注文はスナップショットで残す
+model Part {
+  id               String  @id @default(cuid())
+  storeId          String  @map("store_id")
+  /// 料金計算で使う呼び名（strawberry・nappe など）。店舗の中で重複なし（補完案 G-6）
+  code             String
+  kind             String
+  name             String
+  /// 税抜の単価（円）
+  unitPriceExclTax Int     @map("unit_price_excl_tax")
+  assetKey         String  @map("asset_key")
+  assetVersion     String  @map("asset_version")
+  isActive         Boolean @default(true) @map("is_active")
+
+  store      Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  allergens  PartAllergen[]
+  placements Placement[]
+  fillings   DesignFilling[]
+  orderItems OrderItem[]
+
+  @@unique([storeId, code])
+  // 店舗を越えた参照を防ぐため、ほかの表から (id, store_id) の組で参照できるようにする（#30 の placements など）
+  @@unique([id, storeId])
+  @@map("parts")
+}
+
+/// アレルゲンの分類（特定原材料など）
+model Allergen {
+  id   String @id @default(cuid())
+  code String @unique
+  name String
+
+  parts PartAllergen[]
+
+  @@map("allergens")
+}
+
+/// パーツとアレルゲンの組。実際に関係するアレルゲンだけを登録する
+model PartAllergen {
+  partId       String               @map("part_id")
+  allergenId   String               @map("allergen_id")
+  /// 同じ品目で両方に当たるときは contains を登録する
+  containsType AllergenContainsType @map("contains_type")
+
+  part     Part     @relation(fields: [partId], references: [id], onDelete: Restrict)
+  allergen Allergen @relation(fields: [allergenId], references: [id], onDelete: Restrict)
+
+  @@id([partId, allergenId])
+  @@map("part_allergens")
+}
+
+// ===== #30 デザイン・配置・共有 =====
+// 座標と角度の約束は補完案 G-8（PR #98）。3D（③）と上面図（④）が同じ数字を読む
+
+/// 繰り返し編集できるデザイン。注文するときは #31 のスナップショットに固定するので、デザインはロックしない
+model Design {
+  id             String   @id @default(cuid())
+  storeId        String   @map("store_id")
+  /// スポンジの色（#RRGGBB）。形式はアプリで確かめ、CHECK 制約は #34 で足す
+  spongeColor    String   @map("sponge_color")
+  /// クリームの色（#RRGGBB）
+  creamColor     String   @map("cream_color")
+  /// プレートの文字（20文字・1行）。プレートがないときは NULL
+  messageText    String?  @map("message_text")
+  /// ケーキのサイズ（号）。5 か 6（補完案 G-1。CHECK 制約は #34）
+  cakeSize       Int      @default(5) @map("cake_size")
+  /// 外周デコの形。none・border1〜border4（補完案 G-2）
+  borderStyle    String   @default("border1") @map("border_style")
+  /// ナッペ（全体をクリームの色で塗る）（補完案 G-3）
+  nappe          Boolean  @default(false)
+  /// 保存のたびに1つ増やす。同時に編集したときの上書きを防ぐ
+  version        Int      @default(1)
+  /// 共有URLのトークンのハッシュ。トークン自体は保存しない。共有していなければ NULL
+  shareTokenHash String?  @unique @map("share_token_hash")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store      Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  placements Placement[]
+  fillings   DesignFilling[]
+  orders     Order[]
+
+  // 配置と中のフルーツが (id, store_id) の組で参照し、別の店舗のパーツを混ぜられないようにする
+  @@unique([id, storeId])
+  @@map("designs")
+}
+
+/// 飾り1個ごとの配置。メッセージプレートも1行で表す（補完案 G-4）。注文の前から保存でき、注文の番号は持たない
+model Placement {
+  id        String  @id @default(cuid())
+  designId  String  @map("design_id")
+  /// デザインとパーツが同じ店舗のものであることを、DB で確かめるための列
+  storeId   String  @map("store_id")
+  partId    String  @map("part_id")
+  /// デザインの中の通し番号。3D・上面図・製造指示書で同じ番号を使う
+  seqNo     Int     @map("seq_no")
+  /// 上から見て左右。中心が0。ケーキの半径を171とする単位で、サイズによらない
+  positionX Float   @map("position_x")
+  /// 高さ。今は0（ケーキの上面）
+  positionY Float   @default(0) @map("position_y")
+  /// 上から見て前後（上面図の y）。3D では奥行き
+  positionZ Float   @map("position_z")
+  /// プレートの傾き（度）。寝かせる 0、傾けて立てる 60
+  rotationX Float   @default(0) @map("rotation_x")
+  /// 上から見た向き（度、0〜360）
+  rotationY Float   @default(0) @map("rotation_y")
+  /// 今は0
+  rotationZ Float   @default(0) @map("rotation_z")
+  /// 今は1
+  scale     Float   @default(1)
+  /// 色を変えた飾りの色（#RRGGBB）。変えていなければ NULL
+  color     String?
+
+  design Design @relation(fields: [designId, storeId], references: [id, storeId], onDelete: Restrict)
+  part   Part   @relation(fields: [partId, storeId], references: [id, storeId], onDelete: Restrict)
+
+  @@unique([designId, seqNo])
+  @@map("placements")
+}
+
+/// 中のフルーツ。位置を持たない。同じ種類は1回だけ選べる（補完案 G-5）
+model DesignFilling {
+  designId String @map("design_id")
+  storeId  String @map("store_id")
+  partId   String @map("part_id")
+
+  design Design @relation(fields: [designId, storeId], references: [id, storeId], onDelete: Restrict)
+  part   Part   @relation(fields: [partId, storeId], references: [id, storeId], onDelete: Restrict)
+
+  @@id([designId, partId])
+  @@map("design_fillings")
+}
+
+// ===== #31 注文・スナップショット・状態履歴 =====
+// 1注文1台。デザインは注文後も編集できるので、注文の中身はスナップショットと明細に固定する
+
+/// 注文の状態。pending から confirmed・expired・cancelled・rejected に分かれ、confirmed → in_production → ready → completed と進む
+enum OrderStatus {
+  pending // 仮押さえ中・決済待ち
+  confirmed // Webhook で決済の成功を確かめた
+  in_production // 店舗が製造を始めた
+  ready // 受け取れる
+  completed // 引き渡した
+  cancelled // 客または店舗の都合で取り消した
+  rejected // 製造できないなど、店舗が断った
+  expired // 15分を過ぎるなどで、注文が成り立たなかった
+
+  @@map("order_status")
+}
+
+/// 注文。会員・ゲストのどちらも、1注文1台
+model Order {
+  id                  String      @id @default(cuid())
+  storeId             String      @map("store_id")
+  /// 注文の元にしたデザイン。デザインが消えても注文は残る（中身はスナップショットにある）
+  sourceDesignId      String?     @map("source_design_id")
+  status              OrderStatus @default(pending)
+  /// 受取日（日本時間の日付）
+  pickupDate          DateTime    @map("pickup_date") @db.Date
+  /// 店舗・受取日ごとの連番。決済が確定したときに振る。表示は MMDD-001
+  pickupSequence      Int?        @map("pickup_sequence")
+  /// 小計（税抜・円）
+  subtotalExclTax     Int         @map("subtotal_excl_tax")
+  /// 税率（1万分率。8% は 800）
+  taxRateBps          Int         @map("tax_rate_bps")
+  /// 消費税（円）。小計 × 税率の切り捨て
+  taxAmount           Int         @map("tax_amount")
+  /// 合計（税込・円）
+  totalAmount         Int         @map("total_amount")
+  /// 展示・体験用の注文（実際には作らない）
+  isDemo              Boolean     @default(false) @map("is_demo")
+  /// 同じ注文を二重に作らないためのキー
+  idempotencyKey      String      @unique @map("idempotency_key")
+  /// アレルゲンの確認をした日時
+  allergenConfirmedAt DateTime?   @map("allergen_confirmed_at") @db.Timestamptz(3)
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store          Store                @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  sourceDesign   Design?              @relation(fields: [sourceDesignId], references: [id], onDelete: SetNull)
+  designSnapshot OrderDesignSnapshot?
+  contact        OrderContact?
+  items          OrderItem[]
+  statusLogs     OrderStatusLog[]
+  accessTokens   OrderAccessToken[]
+  capacityHold   CapacityHold?
+  payments       Payment[]
+  platformFee    PlatformFee?
+  emails         EmailDelivery[]
+
+  // 受取番号 MMDD-連番 が、店舗・受取日の中で重ならないようにする。連番がまだ NULL の注文は何件あってもよい
+  @@unique([storeId, pickupDate, pickupSequence])
+  @@map("orders")
+}
+
+/// 注文したときのデザインの中身。あとから変えない
+model OrderDesignSnapshot {
+  orderId          String   @id @map("order_id")
+  /// configuration の形の版。形を変えたら上げる
+  schemaVersion    Int      @map("schema_version")
+  /// 色・飾り・配置・サイズなど、注文したときのデザインの全部
+  configuration    Json
+  /// 注文したときのアレルゲン（パーツごとの「含む」「同じ設備」）
+  allergenSnapshot Json     @map("allergen_snapshot")
+  capturedAt       DateTime @default(now()) @map("captured_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@map("order_design_snapshots")
+}
+
+/// 注文したときの連絡先（個人情報）。erase_after を過ぎたら行ごと消す
+model OrderContact {
+  orderId    String   @id @map("order_id")
+  name       String
+  email      String
+  phone      String
+  eraseAfter DateTime @map("erase_after") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@map("order_contacts")
+}
+
+/// 価格の明細。パーツの名前と単価を写して持つので、マスタを変えても過去の金額は変わらない
+model OrderItem {
+  id               String  @id @default(cuid())
+  orderId          String  @map("order_id")
+  /// 注文の中の行番号
+  lineNo           Int     @map("line_no")
+  /// 明細の種類（本体・飾り・色の追加料金など）
+  kind             String
+  /// 元にしたパーツ。パーツが消えても明細は残る
+  sourcePartId     String? @map("source_part_id")
+  /// 注文したときのパーツの名前
+  nameSnapshot     String  @map("name_snapshot")
+  /// 注文したときの単価（税抜・円）
+  unitPriceExclTax Int     @map("unit_price_excl_tax")
+  quantity         Int
+  /// 単価 × 数量（税抜・円）
+  lineTotalExclTax Int     @map("line_total_excl_tax")
+
+  order      Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  sourcePart Part? @relation(fields: [sourcePartId], references: [id], onDelete: SetNull)
+
+  @@unique([orderId, lineNo])
+  @@map("order_items")
+}
+
+/// 注文の状態を変えた記録。いつ・誰が・何から何へ変えたかを残す
+model OrderStatusLog {
+  id         String       @id @default(cuid())
+  orderId    String       @map("order_id")
+  /// 変える前の状態。注文を作ったときは NULL
+  fromStatus OrderStatus? @map("from_status")
+  toStatus   OrderStatus  @map("to_status")
+  /// 変えた人の種類（customer・store・system など）
+  actorType  String       @map("actor_type")
+  reason     String?
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_logs")
+}
+
+/// ゲストが注文を照会するためのトークン。トークン自体は保存せず、ハッシュだけを持つ
+model OrderAccessToken {
+  id        String    @id @default(cuid())
+  orderId   String    @map("order_id")
+  tokenHash String    @unique @map("token_hash")
+  /// 何に使えるか（照会・キャンセルなど）
+  scope     String
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("order_access_tokens")
+}
+
+// ===== #32 日別の枠・15分の仮押さえ =====
+// 5号1台＝1ポイント、1日の上限は初期5ポイント。受取日は日本時間の日付、日時は UTC で持つ
+
+/// 仮押さえの状態。held＝仮押さえ中（15分）、confirmed＝決済が確定して枠を使った、released＝期限切れ・取り消しで枠を返した
+enum CapacityHoldStatus {
+  held
+  confirmed
+  released
+
+  @@map("capacity_hold_status")
+}
+
+/// 曜日ごとの既定の枠。日ごとの枠を作るときの初期値に使う
+model StoreWeeklyCapacity {
+  storeId        String @map("store_id")
+  /// 曜日。0＝日曜〜6＝土曜（JavaScript の getDay と同じ。CHECK 制約は #34）
+  weekday        Int
+  capacityPoints Int    @map("capacity_points")
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Restrict)
+
+  @@id([storeId, weekday])
+  @@map("store_weekly_capacity")
+}
+
+/// 日ごとの枠。同時に注文が来たときは、この行をロック（SELECT … FOR UPDATE）して1人ずつ処理する
+model DailyCapacity {
+  storeId        String   @map("store_id")
+  pickupDate     DateTime @map("pickup_date") @db.Date
+  /// その日の上限。曜日の既定から写し、日ごとに上書きできる
+  capacityPoints Int      @map("capacity_points")
+  /// 店休日。true なら空きは0
+  isClosed       Boolean  @default(false) @map("is_closed")
+
+  store Store          @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  holds CapacityHold[]
+
+  @@id([storeId, pickupDate])
+  @@map("daily_capacity")
+}
+
+/// 枠の仮押さえと確定。1つの注文に1行だけなので、同じ注文で二重に枠を使えない
+model CapacityHold {
+  id         String             @id @default(cuid())
+  orderId    String             @unique @map("order_id")
+  storeId    String             @map("store_id")
+  pickupDate DateTime           @map("pickup_date") @db.Date
+  /// 使うポイント（5号は1）
+  points     Int
+  status     CapacityHoldStatus @default(held)
+  /// 仮押さえの期限（作ってから15分）。確定・解放したら NULL
+  expiresAt  DateTime?          @map("expires_at") @db.Timestamptz(3)
+
+  order Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  day   DailyCapacity @relation(fields: [storeId, pickupDate], references: [storeId, pickupDate], onDelete: Restrict)
+
+  // 空きの計算（その日の held と confirmed の合計）に使う
+  @@index([storeId, pickupDate, status])
+  // 期限切れの仮押さえを探すのに使う
+  @@index([status, expiresAt])
+  @@map("capacity_holds")
+}
+
+// ===== #33 決済・返金・Webhook・メール・手数料 =====
+// 外部サービス（Stripe・メール）とのやりとりは、同じ処理を2回しても記録が重ならないように、一意のキーを持たせる
+
+/// 決済の状態
+enum PaymentStatus {
+  pending // 決済を始めた（PaymentIntent を作った）
+  succeeded // Webhook で成功を確かめた
+  failed // 失敗した
+  cancelled // 取り消した・期限切れ
+
+  @@map("payment_status")
+}
+
+/// 返金の状態。失敗した返金は残し、やり直しは新しい行で記録する
+enum RefundStatus {
+  pending // 返金を申請した（Stripe の結果待ち）
+  succeeded // 返金できた
+  failed // Stripe の返金が失敗した。店舗画面からやり直せる
+  not_refundable // 返金率0%。返金はしないが、申請は記録する
+
+  @@map("refund_status")
+}
+
+/// Webhook の処理の状態
+enum WebhookEventStatus {
+  received // 受け取った
+  processed // 処理した
+  failed // 処理に失敗した
+  ignored // 処理の対象外
+
+  @@map("webhook_event_status")
+}
+
+/// メールの送信の状態
+enum EmailDeliveryStatus {
+  pending // 送る前
+  sent // 送った
+  failed // 送れなかった
+
+  @@map("email_delivery_status")
+}
+
+/// 注文ごとの決済の試み。1つの注文に何回か試すことがある
+model Payment {
+  id                String        @id @default(cuid())
+  orderId           String        @map("order_id")
+  /// 決済サービス（stripe）
+  provider          String
+  /// Stripe の PaymentIntent の ID。作る前は NULL
+  providerPaymentId String?       @map("provider_payment_id")
+  /// 同じ決済を二重に始めないためのキー
+  idempotencyKey    String        @unique @map("idempotency_key")
+  status            PaymentStatus @default(pending)
+  /// 金額（税込・円）
+  amount            Int
+  currency          String        @default("jpy")
+  paidAt            DateTime?     @map("paid_at") @db.Timestamptz(3)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  refunds       Refund[]
+  webhookEvents WebhookEvent[]
+
+  @@unique([provider, providerPaymentId])
+  @@index([orderId])
+  @@map("payments")
+}
+
+/// 返金の申請と結果。失敗・やり直し・返金不可も1行ずつ残す
+model Refund {
+  id               String       @id @default(cuid())
+  paymentId        String       @map("payment_id")
+  provider         String
+  /// Stripe の返金 ID。返金を出す前・返金不可のときは NULL
+  providerRefundId String?      @map("provider_refund_id")
+  /// 同じ返金を二重に出さないためのキー。やり直しは新しいキーで
+  idempotencyKey   String       @unique @map("idempotency_key")
+  status           RefundStatus @default(pending)
+  /// 返金率（1万分率。100% は 10000、50% は 5000、0% は 0）
+  rateBps          Int          @map("rate_bps")
+  /// 返金額（円）。50% は税込総額の50%の切り捨て
+  amount           Int
+  /// 返金の理由・判断の根拠
+  reason           String
+  /// 失敗したときのエラー
+  lastError        String?      @map("last_error")
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerRefundId])
+  @@index([paymentId])
+  @@map("refunds")
+}
+
+/// 外部サービスから届いたイベント。同じイベントは1回だけ処理する
+model WebhookEvent {
+  id          String             @id @default(cuid())
+  provider    String
+  /// Stripe のイベント ID
+  eventId     String             @map("event_id")
+  eventType   String             @map("event_type")
+  paymentId   String?            @map("payment_id")
+  status      WebhookEventStatus @default(received)
+  processedAt DateTime?          @map("processed_at") @db.Timestamptz(3)
+  receivedAt  DateTime           @default(now()) @map("received_at") @db.Timestamptz(3)
+  lastError   String?            @map("last_error")
+
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  // 同じイベントが2回届いても、2行目は作れない
+  @@unique([provider, eventId])
+  @@map("webhook_events")
+}
+
+/// 注文・会員向けのメールの送信結果と再送
+model EmailDelivery {
+  id             String              @id @default(cuid())
+  /// 注文の通知なら注文。会員の通知（メール確認など）は、会員の表を作るときに user_id を足す
+  orderId        String?             @map("order_id")
+  /// メールの種類（注文確認・受取可能など）
+  template       String
+  /// 同じメールを二重に送らないためのキー（注文 ID とメールの種類など）
+  dedupeKey      String              @unique @map("dedupe_key")
+  status         EmailDeliveryStatus @default(pending)
+  attemptCount   Int                 @default(0) @map("attempt_count")
+  sentAt         DateTime?           @map("sent_at") @db.Timestamptz(3)
+  /// 送り先のメールアドレスの写し。保持期限を過ぎたら消す
+  recipientEmail String?             @map("recipient_email")
+  lastError      String?             @map("last_error")
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order? @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("email_deliveries")
+}
+
+/// 注文ごとのプラットフォーム手数料。返金のあとに店舗へ残る金額の3%。返金したら計算し直して上書きする（v4 には未収録。補完）
+model PlatformFee {
+  orderId      String   @id @map("order_id")
+  /// 計算の元（税込総額 − 返金額、円）
+  basisAmount  Int      @map("basis_amount")
+  /// 手数料率（1万分率。3% は 300）
+  rateBps      Int      @map("rate_bps")
+  /// 手数料（円）
+  amount       Int
+  calculatedAt DateTime @default(now()) @map("calculated_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@map("platform_fees")
+}
