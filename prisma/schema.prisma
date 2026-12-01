@@ -30,7 +30,8 @@ model Store {
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  parts Part[]
+  parts   Part[]
+  designs Design[]
 
   @@map("stores")
 }
@@ -49,8 +50,10 @@ model Part {
   assetVersion     String  @map("asset_version")
   isActive         Boolean @default(true) @map("is_active")
 
-  store     Store          @relation(fields: [storeId], references: [id], onDelete: Restrict)
-  allergens PartAllergen[]
+  store      Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  allergens  PartAllergen[]
+  placements Placement[]
+  fillings   DesignFilling[]
 
   @@unique([storeId, code])
   // 店舗を越えた参照を防ぐため、ほかの表から (id, store_id) の組で参照できるようにする（#30 の placements など）
@@ -81,4 +84,85 @@ model PartAllergen {
 
   @@id([partId, allergenId])
   @@map("part_allergens")
+}
+
+// ===== #30 デザイン・配置・共有 =====
+// 座標と角度の約束は補完案 G-8（PR #98）。3D（③）と上面図（④）が同じ数字を読む
+
+/// 繰り返し編集できるデザイン。注文するときは #31 のスナップショットに固定するので、デザインはロックしない
+model Design {
+  id             String   @id @default(cuid())
+  storeId        String   @map("store_id")
+  /// スポンジの色（#RRGGBB）。形式はアプリで確かめ、CHECK 制約は #34 で足す
+  spongeColor    String   @map("sponge_color")
+  /// クリームの色（#RRGGBB）
+  creamColor     String   @map("cream_color")
+  /// プレートの文字（20文字・1行）。プレートがないときは NULL
+  messageText    String?  @map("message_text")
+  /// ケーキのサイズ（号）。5 か 6（補完案 G-1。CHECK 制約は #34）
+  cakeSize       Int      @default(5) @map("cake_size")
+  /// 外周デコの形。none・border1〜border4（補完案 G-2）
+  borderStyle    String   @default("border1") @map("border_style")
+  /// ナッペ（全体をクリームの色で塗る）（補完案 G-3）
+  nappe          Boolean  @default(false)
+  /// 保存のたびに1つ増やす。同時に編集したときの上書きを防ぐ
+  version        Int      @default(1)
+  /// 共有URLのトークンのハッシュ。トークン自体は保存しない。共有していなければ NULL
+  shareTokenHash String?  @unique @map("share_token_hash")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store      Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  placements Placement[]
+  fillings   DesignFilling[]
+
+  // 配置と中のフルーツが (id, store_id) の組で参照し、別の店舗のパーツを混ぜられないようにする
+  @@unique([id, storeId])
+  @@map("designs")
+}
+
+/// 飾り1個ごとの配置。メッセージプレートも1行で表す（補完案 G-4）。注文の前から保存でき、注文の番号は持たない
+model Placement {
+  id        String  @id @default(cuid())
+  designId  String  @map("design_id")
+  /// デザインとパーツが同じ店舗のものであることを、DB で確かめるための列
+  storeId   String  @map("store_id")
+  partId    String  @map("part_id")
+  /// デザインの中の通し番号。3D・上面図・製造指示書で同じ番号を使う
+  seqNo     Int     @map("seq_no")
+  /// 上から見て左右。中心が0。ケーキの半径を171とする単位で、サイズによらない
+  positionX Float   @map("position_x")
+  /// 高さ。今は0（ケーキの上面）
+  positionY Float   @default(0) @map("position_y")
+  /// 上から見て前後（上面図の y）。3D では奥行き
+  positionZ Float   @map("position_z")
+  /// プレートの傾き（度）。寝かせる 0、傾けて立てる 60
+  rotationX Float   @default(0) @map("rotation_x")
+  /// 上から見た向き（度、0〜360）
+  rotationY Float   @default(0) @map("rotation_y")
+  /// 今は0
+  rotationZ Float   @default(0) @map("rotation_z")
+  /// 今は1
+  scale     Float   @default(1)
+  /// 色を変えた飾りの色（#RRGGBB）。変えていなければ NULL
+  color     String?
+
+  design Design @relation(fields: [designId, storeId], references: [id, storeId], onDelete: Restrict)
+  part   Part   @relation(fields: [partId, storeId], references: [id, storeId], onDelete: Restrict)
+
+  @@unique([designId, seqNo])
+  @@map("placements")
+}
+
+/// 中のフルーツ。位置を持たない。同じ種類は1回だけ選べる（補完案 G-5）
+model DesignFilling {
+  designId String @map("design_id")
+  storeId  String @map("store_id")
+  partId   String @map("part_id")
+
+  design Design @relation(fields: [designId, storeId], references: [id, storeId], onDelete: Restrict)
+  part   Part   @relation(fields: [partId, storeId], references: [id, storeId], onDelete: Restrict)
+
+  @@id([designId, partId])
+  @@map("design_fillings")
 }
