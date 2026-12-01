@@ -43,7 +43,7 @@ async function addHold(storeId: string, date: string, points: number, status: "h
   });
   serial += 1;
   const order = await prisma.order.create({
-    data: { storeId, pickupDate: dbDate(date), subtotalExclTax: 2500, taxRateBps: 800, taxAmount: 200, totalAmount: 2700, idempotencyKey: `test-${serial}` },
+    data: { orderNumber: `20261201-${String(serial).padStart(4, "0")}`, storeId, pickupDate: dbDate(date), subtotalExclTax: 2500, taxRateBps: 800, taxAmount: 200, totalAmount: 2700, idempotencyKey: `test-${serial}` },
   });
   return prisma.capacityHold.create({ data: { orderId: order.id, storeId, pickupDate: dbDate(date), points, status, expiresAt } });
 }

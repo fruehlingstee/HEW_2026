@@ -198,6 +198,8 @@ enum OrderStatus {
 /// 注文。会員・ゲストのどちらも、1注文1台
 model Order {
   id                  String      @id @default(cuid())
+  /// 人が読める注文番号（例 20261201-0042）。注文した日（日本時間）とその日の通し番号。照会 URL にも使う（#48）
+  orderNumber         String      @unique @map("order_number")
   storeId             String      @map("store_id")
   /// 注文の元にしたデザイン。デザインが消えても注文は残る（中身はスナップショットにある）
   sourceDesignId      String?     @map("source_design_id")
