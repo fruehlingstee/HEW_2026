@@ -30,9 +30,11 @@ model Store {
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  parts   Part[]
-  designs Design[]
-  orders  Order[]
+  parts            Part[]
+  designs          Design[]
+  orders           Order[]
+  weeklyCapacities StoreWeeklyCapacity[]
+  dailyCapacities  DailyCapacity[]
 
   @@map("stores")
 }
@@ -222,6 +224,7 @@ model Order {
   items          OrderItem[]
   statusLogs     OrderStatusLog[]
   accessTokens   OrderAccessToken[]
+  capacityHold   CapacityHold?
 
   // 受取番号 MMDD-連番 が、店舗・受取日の中で重ならないようにする。連番がまだ NULL の注文は何件あってもよい
   @@unique([storeId, pickupDate, pickupSequence])
@@ -314,4 +317,67 @@ model OrderAccessToken {
 
   @@index([orderId])
   @@map("order_access_tokens")
+}
+
+// ===== #32 日別の枠・15分の仮押さえ =====
+// 5号1台＝1ポイント、1日の上限は初期5ポイント。受取日は日本時間の日付、日時は UTC で持つ
+
+/// 仮押さえの状態。held＝仮押さえ中（15分）、confirmed＝決済が確定して枠を使った、released＝期限切れ・取り消しで枠を返した
+enum CapacityHoldStatus {
+  held
+  confirmed
+  released
+
+  @@map("capacity_hold_status")
+}
+
+/// 曜日ごとの既定の枠。日ごとの枠を作るときの初期値に使う
+model StoreWeeklyCapacity {
+  storeId        String @map("store_id")
+  /// 曜日。0＝日曜〜6＝土曜（JavaScript の getDay と同じ。CHECK 制約は #34）
+  weekday        Int
+  capacityPoints Int    @map("capacity_points")
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Restrict)
+
+  @@id([storeId, weekday])
+  @@map("store_weekly_capacity")
+}
+
+/// 日ごとの枠。同時に注文が来たときは、この行をロック（SELECT … FOR UPDATE）して1人ずつ処理する
+model DailyCapacity {
+  storeId        String   @map("store_id")
+  pickupDate     DateTime @map("pickup_date") @db.Date
+  /// その日の上限。曜日の既定から写し、日ごとに上書きできる
+  capacityPoints Int      @map("capacity_points")
+  /// 店休日。true なら空きは0
+  isClosed       Boolean  @default(false) @map("is_closed")
+
+  store Store          @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  holds CapacityHold[]
+
+  @@id([storeId, pickupDate])
+  @@map("daily_capacity")
+}
+
+/// 枠の仮押さえと確定。1つの注文に1行だけなので、同じ注文で二重に枠を使えない
+model CapacityHold {
+  id         String             @id @default(cuid())
+  orderId    String             @unique @map("order_id")
+  storeId    String             @map("store_id")
+  pickupDate DateTime           @map("pickup_date") @db.Date
+  /// 使うポイント（5号は1）
+  points     Int
+  status     CapacityHoldStatus @default(held)
+  /// 仮押さえの期限（作ってから15分）。確定・解放したら NULL
+  expiresAt  DateTime?          @map("expires_at") @db.Timestamptz(3)
+
+  order Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  day   DailyCapacity @relation(fields: [storeId, pickupDate], references: [storeId, pickupDate], onDelete: Restrict)
+
+  // 空きの計算（その日の held と confirmed の合計）に使う
+  @@index([storeId, pickupDate, status])
+  // 期限切れの仮押さえを探すのに使う
+  @@index([status, expiresAt])
+  @@map("capacity_holds")
 }
