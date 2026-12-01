@@ -225,6 +225,9 @@ model Order {
   statusLogs     OrderStatusLog[]
   accessTokens   OrderAccessToken[]
   capacityHold   CapacityHold?
+  payments       Payment[]
+  platformFee    PlatformFee?
+  emails         EmailDelivery[]
 
   // 受取番号 MMDD-連番 が、店舗・受取日の中で重ならないようにする。連番がまだ NULL の注文は何件あってもよい
   @@unique([storeId, pickupDate, pickupSequence])
@@ -380,4 +383,158 @@ model CapacityHold {
   // 期限切れの仮押さえを探すのに使う
   @@index([status, expiresAt])
   @@map("capacity_holds")
+}
+
+// ===== #33 決済・返金・Webhook・メール・手数料 =====
+// 外部サービス（Stripe・メール）とのやりとりは、同じ処理を2回しても記録が重ならないように、一意のキーを持たせる
+
+/// 決済の状態
+enum PaymentStatus {
+  pending // 決済を始めた（PaymentIntent を作った）
+  succeeded // Webhook で成功を確かめた
+  failed // 失敗した
+  cancelled // 取り消した・期限切れ
+
+  @@map("payment_status")
+}
+
+/// 返金の状態。失敗した返金は残し、やり直しは新しい行で記録する
+enum RefundStatus {
+  pending // 返金を申請した（Stripe の結果待ち）
+  succeeded // 返金できた
+  failed // Stripe の返金が失敗した。店舗画面からやり直せる
+  not_refundable // 返金率0%。返金はしないが、申請は記録する
+
+  @@map("refund_status")
+}
+
+/// Webhook の処理の状態
+enum WebhookEventStatus {
+  received // 受け取った
+  processed // 処理した
+  failed // 処理に失敗した
+  ignored // 処理の対象外
+
+  @@map("webhook_event_status")
+}
+
+/// メールの送信の状態
+enum EmailDeliveryStatus {
+  pending // 送る前
+  sent // 送った
+  failed // 送れなかった
+
+  @@map("email_delivery_status")
+}
+
+/// 注文ごとの決済の試み。1つの注文に何回か試すことがある
+model Payment {
+  id                String        @id @default(cuid())
+  orderId           String        @map("order_id")
+  /// 決済サービス（stripe）
+  provider          String
+  /// Stripe の PaymentIntent の ID。作る前は NULL
+  providerPaymentId String?       @map("provider_payment_id")
+  /// 同じ決済を二重に始めないためのキー
+  idempotencyKey    String        @unique @map("idempotency_key")
+  status            PaymentStatus @default(pending)
+  /// 金額（税込・円）
+  amount            Int
+  currency          String        @default("jpy")
+  paidAt            DateTime?     @map("paid_at") @db.Timestamptz(3)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  refunds       Refund[]
+  webhookEvents WebhookEvent[]
+
+  @@unique([provider, providerPaymentId])
+  @@index([orderId])
+  @@map("payments")
+}
+
+/// 返金の申請と結果。失敗・やり直し・返金不可も1行ずつ残す
+model Refund {
+  id               String       @id @default(cuid())
+  paymentId        String       @map("payment_id")
+  provider         String
+  /// Stripe の返金 ID。返金を出す前・返金不可のときは NULL
+  providerRefundId String?      @map("provider_refund_id")
+  /// 同じ返金を二重に出さないためのキー。やり直しは新しいキーで
+  idempotencyKey   String       @unique @map("idempotency_key")
+  status           RefundStatus @default(pending)
+  /// 返金率（1万分率。100% は 10000、50% は 5000、0% は 0）
+  rateBps          Int          @map("rate_bps")
+  /// 返金額（円）。50% は税込総額の50%の切り捨て
+  amount           Int
+  /// 返金の理由・判断の根拠
+  reason           String
+  /// 失敗したときのエラー
+  lastError        String?      @map("last_error")
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, providerRefundId])
+  @@index([paymentId])
+  @@map("refunds")
+}
+
+/// 外部サービスから届いたイベント。同じイベントは1回だけ処理する
+model WebhookEvent {
+  id          String             @id @default(cuid())
+  provider    String
+  /// Stripe のイベント ID
+  eventId     String             @map("event_id")
+  eventType   String             @map("event_type")
+  paymentId   String?            @map("payment_id")
+  status      WebhookEventStatus @default(received)
+  processedAt DateTime?          @map("processed_at") @db.Timestamptz(3)
+  receivedAt  DateTime           @default(now()) @map("received_at") @db.Timestamptz(3)
+  lastError   String?            @map("last_error")
+
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  // 同じイベントが2回届いても、2行目は作れない
+  @@unique([provider, eventId])
+  @@map("webhook_events")
+}
+
+/// 注文・会員向けのメールの送信結果と再送
+model EmailDelivery {
+  id             String              @id @default(cuid())
+  /// 注文の通知なら注文。会員の通知（メール確認など）は、会員の表を作るときに user_id を足す
+  orderId        String?             @map("order_id")
+  /// メールの種類（注文確認・受取可能など）
+  template       String
+  /// 同じメールを二重に送らないためのキー（注文 ID とメールの種類など）
+  dedupeKey      String              @unique @map("dedupe_key")
+  status         EmailDeliveryStatus @default(pending)
+  attemptCount   Int                 @default(0) @map("attempt_count")
+  sentAt         DateTime?           @map("sent_at") @db.Timestamptz(3)
+  /// 送り先のメールアドレスの写し。保持期限を過ぎたら消す
+  recipientEmail String?             @map("recipient_email")
+  lastError      String?             @map("last_error")
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order? @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("email_deliveries")
+}
+
+/// 注文ごとのプラットフォーム手数料。返金のあとに店舗へ残る金額の3%。返金したら計算し直して上書きする（v4 には未収録。補完）
+model PlatformFee {
+  orderId      String   @id @map("order_id")
+  /// 計算の元（税込総額 − 返金額、円）
+  basisAmount  Int      @map("basis_amount")
+  /// 手数料率（1万分率。3% は 300）
+  rateBps      Int      @map("rate_bps")
+  /// 手数料（円）
+  amount       Int
+  calculatedAt DateTime @default(now()) @map("calculated_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@map("platform_fees")
 }
