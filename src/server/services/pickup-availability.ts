@@ -3,6 +3,7 @@
 import type { PrismaClient } from "../../generated/prisma/client";
 import { dayLevel, type DayLevel } from "../../domain/capacity-calendar";
 import { dayCapacity, parsePickupRules, pickupDates, pickupWindow, weekdayOf } from "../../domain/pickup-dates";
+import { expireStaleReservations } from "./reservations";
 
 export type PickupDay = {
   /** 受取日（日本時間の "YYYY-MM-DD"） */
@@ -29,7 +30,8 @@ const fromDbDate = (value: Date) => value.toISOString().slice(0, 10);
 
 /**
  * 店舗の受取日の候補（最短日〜受付の上限日）と、各日の残り製造枠を返す。
- * 期限切れの仮押さえは、空きを塞がないように、同じトランザクションの中で解放（released）する。
+ * 期限切れの仮押さえは、空きを塞がないように、同じトランザクションの中で解放（released）し、
+ * その注文が決済待ちなら期限切れ（expired）にする（#47 の expireStaleReservations）。
  */
 export async function getPickupAvailability(db: PrismaClient, storeId: string, now: Date = new Date()): Promise<PickupAvailability> {
   return db.$transaction(async (tx) => {
@@ -43,11 +45,8 @@ export async function getPickupAvailability(db: PrismaClient, storeId: string, n
     const { first, last } = pickupWindow(now, rules);
     const range = { gte: toDbDate(first), lte: toDbDate(last) };
 
-    // 期限切れの仮押さえを解放する。注文の状態（pending → expired）の更新は #47 で行う
-    await tx.capacityHold.updateMany({
-      where: { storeId, status: "held", expiresAt: { lte: now } },
-      data: { status: "released", expiresAt: null },
-    });
+    // 期限切れの仮押さえを解放し、決済待ちの注文を期限切れにする
+    await expireStaleReservations(tx, storeId, now);
 
     const weekly = await tx.storeWeeklyCapacity.findMany({ where: { storeId }, select: { weekday: true, capacityPoints: true } });
     const days = await tx.dailyCapacity.findMany({ where: { storeId, pickupDate: range }, select: { pickupDate: true, capacityPoints: true, isClosed: true } });

@@ -1,46 +1,26 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
-import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { PrismaClient } from "../../generated/prisma/client";
+import type { PrismaClient } from "../../generated/prisma/client";
+import { resetToSeed, startTestDatabase, type TestDatabase } from "../db/test-database";
 import { getPickupAvailability } from "./pickup-availability";
 
-// 本物の DB の代わりに、メモリ上の PostgreSQL（pglite）を、PostgreSQL と同じつなぎ方（pglite-socket）で開き、
-// アプリと同じ Prisma（@prisma/adapter-pg）でつなぐ。接続先（DATABASE_URL）がなくても動くので、CI でも実行できる。
+// 本物の DB の代わりに、メモリ上の PostgreSQL（pglite）をアプリと同じ Prisma でつなぐ（src/server/db/test-database.ts）。
+// 接続先（DATABASE_URL）がなくても動くので、CI でも実行できる。
 
-const prismaDir = new URL("../../../prisma/", import.meta.url);
-const migrationsDir = new URL("migrations/", prismaDir);
-
-let pglite: PGlite;
-let server: PGLiteSocketServer;
+let database: TestDatabase;
 let prisma: PrismaClient;
 
 beforeAll(async () => {
-  pglite = new PGlite();
-  const names = readdirSync(migrationsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
-  for (const name of names) await pglite.exec(readFileSync(new URL(`${name}/migration.sql`, migrationsDir), "utf8"));
-  await pglite.exec(readFileSync(new URL("seed.sql", prismaDir), "utf8"));
-  server = new PGLiteSocketServer({ db: pglite, port: 0, host: "127.0.0.1" });
-  await server.start();
-  prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: `postgresql://postgres:postgres@${server.getServerConn()}/postgres`, max: 1 }) });
+  database = await startTestDatabase();
+  prisma = database.prisma;
 }, 60_000);
 
 afterAll(async () => {
-  await prisma.$disconnect();
-  await server.stop();
-  await pglite.close();
+  await database.stop();
 });
 
 // テストごとに、シードだけが入った状態に戻す
 beforeEach(async () => {
-  await prisma.capacityHold.deleteMany();
-  await prisma.order.deleteMany();
-  await prisma.dailyCapacity.deleteMany();
-  await prisma.storeWeeklyCapacity.deleteMany({ where: { storeId: { not: "demo-store" } } });
-  await prisma.store.deleteMany({ where: { id: { not: "demo-store" } } });
-  await prisma.storeWeeklyCapacity.updateMany({ where: { storeId: "demo-store" }, data: { capacityPoints: 5 } });
-  await prisma.store.update({ where: { id: "demo-store" }, data: { isActive: true, minLeadDays: 3, maxAdvanceDays: 60, orderCutoffTime: "17:00" } });
+  await resetToSeed(prisma);
 });
 
 // 日本時間（UTC＋9時間）で時刻を作る
@@ -110,6 +90,11 @@ describe("残りの製造枠", () => {
     const day = dayOf(await getPickupAvailability(prisma, "demo-store", NOW), "2026-12-10");
     expect(day).toMatchObject({ used: 0, remaining: 5 });
     expect(await prisma.capacityHold.findUnique({ where: { id: hold.id }, select: { status: true, expiresAt: true } })).toEqual({ status: "released", expiresAt: null });
+    // 決済待ちだった注文は期限切れになり、記録が残る（#47）
+    expect(await prisma.order.findUnique({ where: { id: hold.orderId }, select: { status: true } })).toEqual({ status: "expired" });
+    expect(await prisma.orderStatusLog.findMany({ where: { orderId: hold.orderId }, select: { fromStatus: true, toStatus: true, actorType: true } })).toEqual([
+      { fromStatus: "pending", toStatus: "expired", actorType: "system" },
+    ]);
   });
 
   it("満枠の日と店休日は選べない", async () => {
