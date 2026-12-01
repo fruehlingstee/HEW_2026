@@ -1,0 +1,253 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+// DB の制約（一意・外部キー・削除・CHECK）が、想定外の重複や孤児データを止めるかを確かめる。
+// 本物の DB の代わりに、メモリ上で動く PostgreSQL（pglite）へ、リポジトリのマイグレーションとシードをそのまま当てる。
+// 接続先（DATABASE_URL）がなくても動くので、CI でも実行できる。
+
+const prismaDir = new URL("../../../prisma/", import.meta.url);
+
+/** prisma/migrations の中のマイグレーションを、名前（日時）の順に読む */
+function readMigrations(): string[] {
+  const dir = new URL("migrations/", prismaDir);
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => readFileSync(new URL(`${name}/migration.sql`, dir), "utf8"));
+}
+
+const seedSql = readFileSync(new URL("seed.sql", prismaDir), "utf8");
+let db: PGlite;
+
+beforeAll(async () => {
+  db = new PGlite();
+  for (const sql of readMigrations()) await db.exec(sql);
+  await db.exec(seedSql);
+}, 60_000);
+
+afterAll(async () => {
+  await db.close();
+});
+
+// テストごとに変更を取り消し、シードだけが入った状態に戻す
+beforeEach(async () => {
+  await db.exec("BEGIN");
+});
+afterEach(async () => {
+  await db.exec("ROLLBACK");
+});
+
+/** 失敗するはずの SQL を実行し、エラーの文を返す。止まらなければ空文字。あとのテストのために、トランザクションを続けられる状態へ戻す */
+async function rejectionOf(sql: string): Promise<string> {
+  await db.exec("SAVEPOINT attempt");
+  try {
+    await db.exec(sql);
+  } catch (error) {
+    await db.exec("ROLLBACK TO SAVEPOINT attempt");
+    return error instanceof Error ? error.message : String(error);
+  }
+  await db.exec("RELEASE SAVEPOINT attempt");
+  return "";
+}
+
+async function first<T>(sql: string): Promise<T | undefined> {
+  const { rows } = await db.query<T>(sql);
+  return rows[0];
+}
+
+// テスト用のデータ。シードの店舗（demo-store）に加えて、別の店舗とデザイン・注文を作る
+async function addOtherStore() {
+  await db.exec(`
+    INSERT INTO stores (id, slug, name, timezone, updated_at) VALUES ('other-store', 'other', '別の店舗', 'Asia/Tokyo', now());
+    INSERT INTO parts (id, store_id, code, kind, name, unit_price_excl_tax, asset_key, asset_version)
+      VALUES ('other-strawberry', 'other-store', 'strawberry', 'standard', '苺', 150, 'x', '1');
+  `);
+}
+async function addDesign(id = "design-1") {
+  await db.exec(`INSERT INTO designs (id, store_id, sponge_color, cream_color, updated_at) VALUES ('${id}', 'demo-store', '#E8C795', '#FFFFFF', now())`);
+}
+async function addOrder(id = "order-1", sequence: number | null = null) {
+  await db.exec(`
+    INSERT INTO orders (id, store_id, pickup_date, pickup_sequence, subtotal_excl_tax, tax_rate_bps, tax_amount, total_amount, idempotency_key, updated_at)
+    VALUES ('${id}', 'demo-store', '2026-12-24', ${sequence ?? "NULL"}, 2650, 800, 212, 2862, 'key-${id}', now())
+  `);
+}
+const placement = (id: string, store: string, part: string, seqNo: number) =>
+  `INSERT INTO placements (id, design_id, store_id, part_id, seq_no, position_x, position_z) VALUES ('${id}', 'design-1', '${store}', '${part}', ${seqNo}, 10, 20)`;
+
+describe("シード", () => {
+  it("何回入れても件数が変わらない", async () => {
+    await db.exec(seedSql);
+    const counts = await first(`SELECT
+      (SELECT count(*)::int FROM stores) AS stores,
+      (SELECT count(*)::int FROM store_weekly_capacity WHERE capacity_points = 5) AS weekdays,
+      (SELECT count(*)::int FROM parts) AS parts,
+      (SELECT count(*)::int FROM allergens) AS allergens,
+      (SELECT count(*)::int FROM part_allergens) AS links`);
+    expect(counts).toEqual({ stores: 1, weekdays: 7, parts: 3, allergens: 3, links: 6 });
+  });
+
+  it("料金計算と同じ仮価格を、呼び名で引ける", async () => {
+    const { rows } = await db.query<{ code: string; price: number }>(
+      `SELECT code, unit_price_excl_tax AS price FROM parts WHERE store_id = 'demo-store' ORDER BY code`,
+    );
+    expect(rows).toEqual([
+      { code: "base", price: 2500 },
+      { code: "base-6", price: 3000 },
+      { code: "strawberry", price: 150 },
+    ]);
+  });
+});
+
+describe("店舗をまたいだ参照", () => {
+  beforeEach(async () => {
+    await addOtherStore();
+    await addDesign();
+  });
+
+  it("同じ店舗のパーツは置ける", async () => {
+    expect(await rejectionOf(placement("p1", "demo-store", "demo-strawberry", 1))).toBe("");
+  });
+
+  it("別の店舗のパーツは置けない", async () => {
+    expect(await rejectionOf(placement("p1", "demo-store", "other-strawberry", 1))).toContain("placements_part_id_store_id_fkey");
+  });
+
+  it("店舗の列をごまかしても置けない", async () => {
+    expect(await rejectionOf(placement("p1", "other-store", "other-strawberry", 1))).toContain("placements_design_id_store_id_fkey");
+  });
+
+  it("中のフルーツも、別の店舗のパーツは選べない", async () => {
+    const sql = `INSERT INTO design_fillings (design_id, store_id, part_id) VALUES ('design-1', 'demo-store', 'other-strawberry')`;
+    expect(await rejectionOf(sql)).toContain("design_fillings_part_id_store_id_fkey");
+  });
+});
+
+describe("重複", () => {
+  it("同じデザインで配置の番号が重なると止まる", async () => {
+    await addDesign();
+    await db.exec(placement("p1", "demo-store", "demo-strawberry", 1));
+    expect(await rejectionOf(placement("p2", "demo-store", "demo-strawberry", 1))).toContain("placements_design_id_seq_no_key");
+  });
+
+  it("同じ店舗でパーツの呼び名が重なると止まる", async () => {
+    const sql = `INSERT INTO parts (id, store_id, code, kind, name, unit_price_excl_tax, asset_key, asset_version)
+      VALUES ('dup', 'demo-store', 'strawberry', 'standard', '苺', 150, 'x', '1')`;
+    expect(await rejectionOf(sql)).toContain("parts_store_id_code_key");
+  });
+
+  it("同じ店舗・受取日で受取連番が重なると止まる（連番がまだない注文は重なってよい）", async () => {
+    await addOrder("order-1", 1);
+    await addOrder("order-2");
+    await addOrder("order-3");
+    expect(await rejectionOf(`UPDATE orders SET pickup_sequence = 1 WHERE id = 'order-2'`)).toContain(
+      "orders_store_id_pickup_date_pickup_sequence_key",
+    );
+  });
+
+  it("同じ注文で枠を二重に押さえると止まる", async () => {
+    await addOrder();
+    await db.exec(`INSERT INTO daily_capacity (store_id, pickup_date, capacity_points) VALUES ('demo-store', '2026-12-24', 5)`);
+    const hold = (id: string) =>
+      `INSERT INTO capacity_holds (id, order_id, store_id, pickup_date, points, expires_at) VALUES ('${id}', 'order-1', 'demo-store', '2026-12-24', 1, now() + interval '15 minutes')`;
+    await db.exec(hold("hold-1"));
+    expect(await rejectionOf(hold("hold-2"))).toContain("capacity_holds_order_id_key");
+  });
+
+  it("同じ Webhook は2回記録できない", async () => {
+    const event = (id: string) =>
+      `INSERT INTO webhook_events (id, provider, event_id, event_type) VALUES ('${id}', 'stripe', 'evt_1', 'payment_intent.succeeded')`;
+    await db.exec(event("w1"));
+    expect(await rejectionOf(event("w2"))).toContain("webhook_events_provider_event_id_key");
+  });
+
+  it("同じメールは二重に記録できない", async () => {
+    await addOrder();
+    const mail = (id: string) =>
+      `INSERT INTO email_deliveries (id, order_id, template, dedupe_key) VALUES ('${id}', 'order-1', 'order_confirmed', 'order-1:order_confirmed')`;
+    await db.exec(mail("e1"));
+    expect(await rejectionOf(mail("e2"))).toContain("email_deliveries_dedupe_key_key");
+  });
+});
+
+describe("削除と孤児データ", () => {
+  it("配置に使われているパーツは消せない", async () => {
+    await addDesign();
+    await db.exec(placement("p1", "demo-store", "demo-strawberry", 1));
+    expect(await rejectionOf(`DELETE FROM parts WHERE id = 'demo-strawberry'`)).toContain("placements_part_id_store_id_fkey");
+  });
+
+  it("明細がある注文は消せない", async () => {
+    await addOrder();
+    await db.exec(`INSERT INTO order_items (id, order_id, line_no, kind, name_snapshot, unit_price_excl_tax, quantity, line_total_excl_tax)
+      VALUES ('i1', 'order-1', 1, 'base', '5号ケーキ', 2500, 1, 2500)`);
+    expect(await rejectionOf(`DELETE FROM orders WHERE id = 'order-1'`)).toContain("order_items_order_id_fkey");
+  });
+
+  it("ない注文への明細は入れられない", async () => {
+    const sql = `INSERT INTO order_items (id, order_id, line_no, kind, name_snapshot, unit_price_excl_tax, quantity, line_total_excl_tax)
+      VALUES ('i1', 'no-such-order', 1, 'base', '5号ケーキ', 2500, 1, 2500)`;
+    expect(await rejectionOf(sql)).toContain("order_items_order_id_fkey");
+  });
+
+  it("元のデザインを消しても、注文は残る", async () => {
+    await addDesign();
+    await addOrder();
+    await db.exec(`UPDATE orders SET source_design_id = 'design-1' WHERE id = 'order-1'`);
+    await db.exec(`DELETE FROM designs WHERE id = 'design-1'`);
+    expect(await first(`SELECT source_design_id FROM orders WHERE id = 'order-1'`)).toEqual({ source_design_id: null });
+  });
+});
+
+describe("CHECK 制約", () => {
+  const design = (column: string, value: string) =>
+    `INSERT INTO designs (id, store_id, sponge_color, cream_color, ${column}, updated_at) VALUES ('d', 'demo-store', '#E8C795', '#FFFFFF', ${value}, now())`;
+  const order = (subtotal: number, tax: number, total: number) =>
+    `INSERT INTO orders (id, store_id, pickup_date, subtotal_excl_tax, tax_rate_bps, tax_amount, total_amount, idempotency_key, updated_at)
+     VALUES ('o', 'demo-store', '2026-12-24', ${subtotal}, 800, ${tax}, ${total}, 'k', now())`;
+  const item = (unit: number, quantity: number, total: number) =>
+    `INSERT INTO order_items (id, order_id, line_no, kind, name_snapshot, unit_price_excl_tax, quantity, line_total_excl_tax)
+     VALUES ('i', 'order-1', 1, 'standard', '苺', ${unit}, ${quantity}, ${total})`;
+  const hold = (status: string, expiresAt: string) =>
+    `INSERT INTO capacity_holds (id, order_id, store_id, pickup_date, points, status, expires_at) VALUES ('h', 'order-1', 'demo-store', '2026-12-24', 1, '${status}', ${expiresAt})`;
+  const refund = (rateBps: number, amount: number, status: string) =>
+    `INSERT INTO refunds (id, payment_id, provider, idempotency_key, rate_bps, amount, reason, status) VALUES ('r', 'pay-1', 'stripe', 'k', ${rateBps}, ${amount}, '理由', '${status}')`;
+
+  beforeEach(async () => {
+    await addOrder();
+    await db.exec(`
+      INSERT INTO daily_capacity (store_id, pickup_date, capacity_points) VALUES ('demo-store', '2026-12-24', 5);
+      INSERT INTO payments (id, order_id, provider, idempotency_key, amount) VALUES ('pay-1', 'order-1', 'stripe', 'pay-key', 2862);
+    `);
+  });
+
+  it("正しい値は通る", async () => {
+    expect(await rejectionOf(design("cake_size", "6"))).toBe("");
+    expect(await rejectionOf(item(150, 2, 300))).toBe("");
+    expect(await rejectionOf(hold("held", "now() + interval '15 minutes'"))).toBe("");
+    expect(await rejectionOf(refund(0, 0, "not_refundable"))).toBe("");
+  });
+
+  it.each([
+    {
+      label: "色が #RRGGBB でない",
+      sql: `INSERT INTO designs (id, store_id, sponge_color, cream_color, updated_at) VALUES ('d', 'demo-store', 'red', '#FFFFFF', now())`,
+      constraint: "designs_sponge_color_check",
+    },
+    { label: "7号ケーキ", sql: design("cake_size", "7"), constraint: "designs_cake_size_check" },
+    { label: "ない外周デコ", sql: design("border_style", "'border9'"), constraint: "designs_border_style_check" },
+    { label: "税が切り捨てになっていない", sql: order(2650, 213, 2863), constraint: "orders_tax_check" },
+    { label: "合計が 小計＋税 と合わない", sql: order(2650, 212, 3000), constraint: "orders_total_check" },
+    { label: "明細の小計が 単価×数量 と合わない", sql: item(150, 2, 250), constraint: "order_items_line_total_check" },
+    { label: "数量0の明細", sql: item(150, 0, 0), constraint: "order_items_amounts_check" },
+    { label: "曜日 7", sql: `INSERT INTO store_weekly_capacity (store_id, weekday, capacity_points) VALUES ('demo-store', 7, 5)`, constraint: "store_weekly_capacity_weekday_check" },
+    { label: "期限のない仮押さえ", sql: hold("held", "NULL"), constraint: "capacity_holds_expires_check" },
+    { label: "確定したのに期限が残っている", sql: hold("confirmed", "now()"), constraint: "capacity_holds_expires_check" },
+    { label: "返金不可なのに金額がある", sql: refund(0, 100, "not_refundable"), constraint: "refunds_not_refundable_check" },
+    { label: "返金率 150%", sql: refund(15000, 100, "pending"), constraint: "refunds_amount_check" },
+  ])("$label は止まる", async ({ sql, constraint }) => {
+    expect(await rejectionOf(sql)).toContain(constraint);
+  });
+});
