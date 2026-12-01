@@ -1,4 +1,4 @@
-// 表（model）はまだない。Issue #29〜#33 で足す
+// 表（model）は Issue #29〜#33 で足す。設計の元は統合DB案v4（PR #96）と補完案（PR #98）
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -6,4 +6,79 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// ===== #29 店舗・パーツ・アレルゲン =====
+
+/// パーツにアレルゲンがどう関わるか。contains＝含む、may_contain＝同じ設備で作っている
+enum AllergenContainsType {
+  contains
+  may_contain
+
+  @@map("allergen_contains_type")
+}
+
+/// 店舗。すべての業務データの基点
+model Store {
+  id                String   @id @default(cuid())
+  slug              String   @unique
+  name              String
+  timezone          String
+  isActive          Boolean  @default(true) @map("is_active")
+  /// 店舗の注記（同じ設備での製造など）。注文確認画面と製造指示書に出す
+  contaminationNote String?  @map("contamination_note")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  parts Part[]
+
+  @@map("stores")
+}
+
+/// 商品・飾りのマスタ。在庫数は持たない。is_active で新規利用だけを止め、過去の注文はスナップショットで残す
+model Part {
+  id               String  @id @default(cuid())
+  storeId          String  @map("store_id")
+  /// 料金計算で使う呼び名（strawberry・nappe など）。店舗の中で重複なし（補完案 G-6）
+  code             String
+  kind             String
+  name             String
+  /// 税抜の単価（円）
+  unitPriceExclTax Int     @map("unit_price_excl_tax")
+  assetKey         String  @map("asset_key")
+  assetVersion     String  @map("asset_version")
+  isActive         Boolean @default(true) @map("is_active")
+
+  store     Store          @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  allergens PartAllergen[]
+
+  @@unique([storeId, code])
+  // 店舗を越えた参照を防ぐため、ほかの表から (id, store_id) の組で参照できるようにする（#30 の placements など）
+  @@unique([id, storeId])
+  @@map("parts")
+}
+
+/// アレルゲンの分類（特定原材料など）
+model Allergen {
+  id   String @id @default(cuid())
+  code String @unique
+  name String
+
+  parts PartAllergen[]
+
+  @@map("allergens")
+}
+
+/// パーツとアレルゲンの組。実際に関係するアレルゲンだけを登録する
+model PartAllergen {
+  partId       String               @map("part_id")
+  allergenId   String               @map("allergen_id")
+  /// 同じ品目で両方に当たるときは contains を登録する
+  containsType AllergenContainsType @map("contains_type")
+
+  part     Part     @relation(fields: [partId], references: [id], onDelete: Restrict)
+  allergen Allergen @relation(fields: [allergenId], references: [id], onDelete: Restrict)
+
+  @@id([partId, allergenId])
+  @@map("part_allergens")
 }
