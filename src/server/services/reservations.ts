@@ -2,6 +2,7 @@
 // #32 の流れのとおり、その日の daily_capacity の行を SELECT … FOR UPDATE でロックし、同じ日の処理を1件ずつにする。
 // どの問い合わせも store_id で絞る。日付は日本時間の "YYYY-MM-DD"。
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
+import { formatOrderNumber, orderNumberDate, orderNumberSequence } from "../../domain/order-number";
 import { isPickupDate, parsePickupRules, weekdayOf } from "../../domain/pickup-dates";
 
 /** 仮押さえの長さ（分） */
@@ -13,7 +14,7 @@ type Tx = Prisma.TransactionClient;
  * トランザクションの待ち時間。同じ日の処理はロックで1件ずつになるので、混んでいると前の処理を待つ。
  * Prisma の初期値（接続を待つ2秒・全体5秒）だと、10件ほど重なったときに後ろが打ち切られるので長めにする。
  */
-const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
+export const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
 
 export type ReservationErrorCode = "store_closed" | "date_unavailable" | "sold_out" | "not_found" | "order_closed" | "capacity_gone";
 
@@ -44,6 +45,8 @@ export type ReserveInput = {
 
 export type Reservation = {
   orderId: string;
+  /** 注文番号（例 20261201-0042） */
+  orderNumber: string;
   holdId: string;
   /** 仮押さえの期限。確定・解放済みなら null */
   expiresAt: Date | null;
@@ -105,45 +108,8 @@ export async function expireStaleReservations(tx: Tx, storeId: string, now: Date
  * 残りが足りなければ注文を作らない。同じキーの注文がすでにあれば、新しく作らずにそれを返す。
  */
 export async function reservePickup(db: PrismaClient, input: ReserveInput, now: Date = new Date()): Promise<Reservation> {
-  const { storeId, pickupDate, points } = input;
-  if (!Number.isInteger(points) || points < 1) throw new RangeError("使うポイントは1以上の整数にしてください。");
   try {
-    return await db.$transaction(async (tx) => {
-      const store = await tx.store.findUnique({
-        where: { id: storeId },
-        select: { isActive: true, minLeadDays: true, maxAdvanceDays: true, orderCutoffTime: true },
-      });
-      if (!store || !store.isActive) throw new ReservationError("store_closed", "この店舗は受付をしていません。");
-      const rules = parsePickupRules({ minLeadDays: store.minLeadDays, maxAdvanceDays: store.maxAdvanceDays, cutoffTime: store.orderCutoffTime });
-      if (!isPickupDate(pickupDate, now, rules)) throw new ReservationError("date_unavailable", "この日は受取日に選べません。");
-
-      // ここから先は、同じ日の処理を1件ずつにする
-      const day = await lockDay(tx, storeId, pickupDate);
-
-      const existing = await findReservation(tx, input.idempotencyKey);
-      if (existing) return existing;
-
-      await expireStaleReservations(tx, storeId, now);
-      const remaining = day.is_closed ? 0 : day.capacity_points - (await usedPoints(tx, storeId, pickupDate, now));
-      if (remaining < points) throw new ReservationError("sold_out", "この日の受付枠はいっぱいです。別の日を選んでください。");
-
-      const expiresAt = new Date(now.getTime() + HOLD_MINUTES * 60 * 1000);
-      const order = await tx.order.create({
-        data: {
-          storeId,
-          sourceDesignId: input.sourceDesignId ?? null,
-          pickupDate: toDbDate(pickupDate),
-          subtotalExclTax: input.subtotalExclTax,
-          taxRateBps: input.taxRateBps,
-          taxAmount: input.taxAmount,
-          totalAmount: input.totalAmount,
-          idempotencyKey: input.idempotencyKey,
-        },
-      });
-      const hold = await tx.capacityHold.create({ data: { orderId: order.id, storeId, pickupDate: toDbDate(pickupDate), points, expiresAt } });
-      await tx.orderStatusLog.create({ data: { orderId: order.id, fromStatus: null, toStatus: "pending", actorType: "customer", reason: "受取日の枠を仮押さえ", createdAt: now } });
-      return { orderId: order.id, holdId: hold.id, expiresAt, status: "pending", replayed: false };
-    }, TX_OPTIONS);
+    return await db.$transaction((tx) => reserveInTransaction(tx, input, now), TX_OPTIONS);
   } catch (error) {
     // 別の日を選んだ同じキーの注文と同時になると、キーの一意制約で止まる。そのときは先にできた注文を返す
     if ((error as { code?: string }).code === "P2002") {
@@ -154,13 +120,73 @@ export async function reservePickup(db: PrismaClient, input: ReserveInput, now: 
   }
 }
 
+/**
+ * reservePickup の中身。呼び出し側のトランザクションの中で使う
+ * （#48 の注文の作成は、仮押さえ・連絡先・明細・スナップショットを1つのトランザクションで行う）。注文番号もここで振る。
+ */
+export async function reserveInTransaction(tx: Tx, input: ReserveInput, now: Date): Promise<Reservation> {
+  const { storeId, pickupDate, points } = input;
+  if (!Number.isInteger(points) || points < 1) throw new RangeError("使うポイントは1以上の整数にしてください。");
+  const store = await tx.store.findUnique({
+    where: { id: storeId },
+    select: { isActive: true, minLeadDays: true, maxAdvanceDays: true, orderCutoffTime: true },
+  });
+  if (!store || !store.isActive) throw new ReservationError("store_closed", "この店舗は受付をしていません。");
+  const rules = parsePickupRules({ minLeadDays: store.minLeadDays, maxAdvanceDays: store.maxAdvanceDays, cutoffTime: store.orderCutoffTime });
+  if (!isPickupDate(pickupDate, now, rules)) throw new ReservationError("date_unavailable", "この日は受取日に選べません。");
+
+  // ここから先は、同じ日の処理を1件ずつにする
+  const day = await lockDay(tx, storeId, pickupDate);
+
+  const existing = await findReservation(tx, input.idempotencyKey);
+  if (existing) return existing;
+
+  await expireStaleReservations(tx, storeId, now);
+  const remaining = day.is_closed ? 0 : day.capacity_points - (await usedPoints(tx, storeId, pickupDate, now));
+  if (remaining < points) throw new ReservationError("sold_out", "この日の受付枠はいっぱいです。別の日を選んでください。");
+
+  const expiresAt = new Date(now.getTime() + HOLD_MINUTES * 60 * 1000);
+  const orderNumber = await nextOrderNumber(tx, now);
+  const order = await tx.order.create({
+    data: {
+      orderNumber,
+      storeId,
+      sourceDesignId: input.sourceDesignId ?? null,
+      pickupDate: toDbDate(pickupDate),
+      subtotalExclTax: input.subtotalExclTax,
+      taxRateBps: input.taxRateBps,
+      taxAmount: input.taxAmount,
+      totalAmount: input.totalAmount,
+      idempotencyKey: input.idempotencyKey,
+    },
+  });
+  const hold = await tx.capacityHold.create({ data: { orderId: order.id, storeId, pickupDate: toDbDate(pickupDate), points, expiresAt } });
+  await tx.orderStatusLog.create({ data: { orderId: order.id, fromStatus: null, toStatus: "pending", actorType: "customer", reason: "受取日の枠を仮押さえ", createdAt: now } });
+  return { orderId: order.id, orderNumber, holdId: hold.id, expiresAt, status: "pending", replayed: false };
+}
+
+/**
+ * 注文番号を振る（#48）。注文した日（日本時間）の、最後の番号の次。
+ * 同じ日の番号を同時に2つ振らないよう、日付ごとのアドバイザリーロック（名前で取るロック。トランザクションの終わりで外れる）を取る。
+ */
+async function nextOrderNumber(tx: Tx, now: Date): Promise<string> {
+  const date = orderNumberDate(now);
+  const lockName = `order-number:${date}`;
+  const pattern = `${date}-%`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockName}))`;
+  const rows = await tx.$queryRaw<{ order_number: string }[]>`
+    SELECT order_number FROM orders WHERE order_number LIKE ${pattern} ORDER BY length(order_number) DESC, order_number DESC LIMIT 1`;
+  const last = rows[0] ? (orderNumberSequence(rows[0].order_number) ?? 0) : 0;
+  return formatOrderNumber(date, last + 1);
+}
+
 async function findReservation(db: Tx | PrismaClient, idempotencyKey: string): Promise<Reservation | null> {
   const order = await db.order.findUnique({
     where: { idempotencyKey },
-    select: { id: true, status: true, capacityHold: { select: { id: true, expiresAt: true } } },
+    select: { id: true, orderNumber: true, status: true, capacityHold: { select: { id: true, expiresAt: true } } },
   });
   if (!order?.capacityHold) return null;
-  return { orderId: order.id, holdId: order.capacityHold.id, expiresAt: order.capacityHold.expiresAt, status: order.status, replayed: true };
+  return { orderId: order.id, orderNumber: order.orderNumber, holdId: order.capacityHold.id, expiresAt: order.capacityHold.expiresAt, status: order.status, replayed: true };
 }
 
 /** 仮押さえの持ち主と日付を調べ、その日の行をロックしてから、今の状態を読み直す */

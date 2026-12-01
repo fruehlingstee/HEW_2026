@@ -33,14 +33,37 @@ export async function startTestDatabase(): Promise<TestDatabase> {
   };
 }
 
-/** シードだけが入った状態に戻す（注文まわりと、デモ店舗以外を消し、デモ店舗の設定を初期値に戻す） */
+// シードの SQL を1文ずつに分ける（Prisma の $executeRawUnsafe は1回に1文しか送れない）。コメントだけのかたまりは除く
+const seedStatements = readFileSync(new URL("seed.sql", prismaDir), "utf8")
+  .split(/;\s*(?:\r?\n|$)/)
+  .map((s) => s.trim())
+  .filter((s) => s.split(/\r?\n/).some((line) => line.trim() !== "" && !line.trim().startsWith("--")));
+
+/**
+ * シードだけが入った状態に戻す。テストで作った注文・デザイン・店舗・パーツなどをすべて消し、シードを入れ直す。
+ * 外部キーは RESTRICT なので、参照する側（子）から順に消す。
+ */
 export async function resetToSeed(prisma: PrismaClient) {
   await prisma.orderStatusLog.deleteMany();
+  await prisma.orderAccessToken.deleteMany();
+  await prisma.orderItem.deleteMany();
+  await prisma.orderContact.deleteMany();
+  await prisma.orderDesignSnapshot.deleteMany();
+  await prisma.refund.deleteMany();
+  await prisma.webhookEvent.deleteMany();
+  await prisma.payment.deleteMany();
+  await prisma.emailDelivery.deleteMany();
+  await prisma.platformFee.deleteMany();
   await prisma.capacityHold.deleteMany();
   await prisma.order.deleteMany();
+  await prisma.designFilling.deleteMany();
+  await prisma.placement.deleteMany();
+  await prisma.design.deleteMany();
   await prisma.dailyCapacity.deleteMany();
-  await prisma.storeWeeklyCapacity.deleteMany({ where: { storeId: { not: "demo-store" } } });
-  await prisma.store.deleteMany({ where: { id: { not: "demo-store" } } });
-  await prisma.storeWeeklyCapacity.updateMany({ where: { storeId: "demo-store" }, data: { capacityPoints: 5 } });
-  await prisma.store.update({ where: { id: "demo-store" }, data: { isActive: true, minLeadDays: 3, maxAdvanceDays: 60, orderCutoffTime: "17:00" } });
+  await prisma.storeWeeklyCapacity.deleteMany();
+  await prisma.partAllergen.deleteMany();
+  await prisma.part.deleteMany();
+  await prisma.allergen.deleteMany();
+  await prisma.store.deleteMany();
+  for (const sql of seedStatements) await prisma.$executeRawUnsafe(sql);
 }

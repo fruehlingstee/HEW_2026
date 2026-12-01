@@ -103,6 +103,7 @@ erDiagram
   }
   orders {
     text id PK
+    text order_number UK
     text store_id FK
     text source_design_id FK "NULL可"
     enum status
@@ -260,6 +261,7 @@ erDiagram
 | 表 | 変更 | 理由 |
 |---|---|---|
 | `stores` | `min_lead_days`・`max_advance_days`・`order_cutoff_time` を足す（初期値 3・60・"17:00"） | 受取日の受付条件（最短3日・60日先・17時締切）。v4 に保存先がなかった（#46） |
+| `orders` | `order_number` を足す（一意・空を許さない・形は CHECK 制約で YYYYMMDD-0001） | 人が読める注文番号。照会 URL にも使う（#48、open-questions B-10） |
 | `parts` | `code` を足し、(`store_id`, `code`) で一意 | 料金計算が呼び名で単価を探す（補完案 G-6） |
 | `designs` | `cake_size`・`border_style`・`nappe` を足す | 5号・6号、外周デコ、ナッペ（補完案 G-1〜G-3） |
 | `placements` | `store_id` を足し、デザインとパーツを組の外部キーで参照する | 別の店舗のパーツを混ぜない（Issue #29の完了条件） |

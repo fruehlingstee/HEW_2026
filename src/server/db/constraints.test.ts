@@ -68,10 +68,12 @@ async function addOtherStore() {
 async function addDesign(id = "design-1") {
   await db.exec(`INSERT INTO designs (id, store_id, sponge_color, cream_color, updated_at) VALUES ('${id}', 'demo-store', '#E8C795', '#FFFFFF', now())`);
 }
+let orderSerial = 0;
 async function addOrder(id = "order-1", sequence: number | null = null) {
+  orderSerial += 1;
   await db.exec(`
-    INSERT INTO orders (id, store_id, pickup_date, pickup_sequence, subtotal_excl_tax, tax_rate_bps, tax_amount, total_amount, idempotency_key, updated_at)
-    VALUES ('${id}', 'demo-store', '2026-12-24', ${sequence ?? "NULL"}, 2650, 800, 212, 2862, 'key-${id}', now())
+    INSERT INTO orders (id, order_number, store_id, pickup_date, pickup_sequence, subtotal_excl_tax, tax_rate_bps, tax_amount, total_amount, idempotency_key, updated_at)
+    VALUES ('${id}', '20261201-${String(orderSerial).padStart(4, "0")}', 'demo-store', '2026-12-24', ${sequence ?? "NULL"}, 2650, 800, 212, 2862, 'key-${id}', now())
   `);
 }
 const placement = (id: string, store: string, part: string, seqNo: number) =>
@@ -204,9 +206,9 @@ describe("削除と孤児データ", () => {
 describe("CHECK 制約", () => {
   const design = (column: string, value: string) =>
     `INSERT INTO designs (id, store_id, sponge_color, cream_color, ${column}, updated_at) VALUES ('d', 'demo-store', '#E8C795', '#FFFFFF', ${value}, now())`;
-  const order = (subtotal: number, tax: number, total: number) =>
-    `INSERT INTO orders (id, store_id, pickup_date, subtotal_excl_tax, tax_rate_bps, tax_amount, total_amount, idempotency_key, updated_at)
-     VALUES ('o', 'demo-store', '2026-12-24', ${subtotal}, 800, ${tax}, ${total}, 'k', now())`;
+  const order = (subtotal: number, tax: number, total: number, orderNumber = "20261201-9999") =>
+    `INSERT INTO orders (id, order_number, store_id, pickup_date, subtotal_excl_tax, tax_rate_bps, tax_amount, total_amount, idempotency_key, updated_at)
+     VALUES ('o', '${orderNumber}', 'demo-store', '2026-12-24', ${subtotal}, 800, ${tax}, ${total}, 'k', now())`;
   const item = (unit: number, quantity: number, total: number) =>
     `INSERT INTO order_items (id, order_id, line_no, kind, name_snapshot, unit_price_excl_tax, quantity, line_total_excl_tax)
      VALUES ('i', 'order-1', 1, 'standard', '苺', ${unit}, ${quantity}, ${total})`;
@@ -240,6 +242,7 @@ describe("CHECK 制約", () => {
     { label: "ない外周デコ", sql: design("border_style", "'border9'"), constraint: "designs_border_style_check" },
     { label: "税が切り捨てになっていない", sql: order(2650, 213, 2863), constraint: "orders_tax_check" },
     { label: "合計が 小計＋税 と合わない", sql: order(2650, 212, 3000), constraint: "orders_total_check" },
+    { label: "注文番号の形がおかしい", sql: order(2650, 212, 2862, "1201-001"), constraint: "orders_order_number_check" },
     { label: "明細の小計が 単価×数量 と合わない", sql: item(150, 2, 250), constraint: "order_items_line_total_check" },
     { label: "数量0の明細", sql: item(150, 0, 0), constraint: "order_items_amounts_check" },
     { label: "曜日 7", sql: `INSERT INTO store_weekly_capacity (store_id, weekday, capacity_points) VALUES ('demo-store', 7, 5)`, constraint: "store_weekly_capacity_weekday_check" },
