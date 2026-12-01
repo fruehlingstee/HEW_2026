@@ -37,7 +37,7 @@ http://localhost:3000 を開くとCakeCanvasの名称とキャッチコピーが
 
 ### DB（Prisma）
 
-DBにはPrisma 7とNeon（PostgreSQL）を使います。表（model）は#29以降で追加します。`npm ci` のあとに `prisma generate` が自動で動き、`src/generated/prisma/` にコードを作ります（Gitには入れません）。
+DBにはPrisma 7とNeon（PostgreSQL）を使います。表は21あります（[ER図](docs/db-er.md)）。`npm ci` のあとに `prisma generate` が自動で動き、`src/generated/prisma/` にコードを作ります（Gitには入れません）。
 
 接続先がなくても、画面の起動・チェック・ビルドは動きます。DBにつなぐときは、`.env.example` を `.env.local` にコピーして、Neonの接続先を書きます。`.env.local` はGitに入れず、値をリポジトリ・PR・Discordへ貼り付けないでください。
 
@@ -50,6 +50,15 @@ npm run db:validate
 |---|---|
 | `DATABASE_URL` | アプリからの接続（プーラー経由） |
 | `DIRECT_URL` | マイグレーション（直結） |
+
+Local・PreviewのDBに表を作り、シード（デモ店舗・仮価格などの最初のデータ）を入れるときは、次の順に実行します。Productionには当てません。
+
+```sh
+npm run db:deploy
+npm run db:seed
+```
+
+DBの制約のテスト（`src/server/db/constraints.test.ts`）は、メモリ上で動くPostgreSQL（pglite）を使うので、接続先がなくても `npm test` で動きます。
 
 詳しくは [開発手順と基盤の残作業](docs/development.md) の「DB（Prisma）」を参照してください。
 
@@ -75,10 +84,11 @@ src/app/                      最小画面、共通レイアウト、CSS
 src/domain/                   デザインの型、入力チェック、料金計算（純粋関数とテスト）
 package.json                  開発コマンドと依存関係
 package-lock.json             npm ci用の固定依存関係
-prisma/                       DBの設計図（Prisma）
+prisma/                       DBの設計図・マイグレーション・シード（Prisma）
 prisma.config.ts              Prismaコマンドの設定
 src/server/db/                アプリからDBにつなぐ入り口
 .env.example                  接続先の変数名の見本（値は空）
+docs/db-er.md                 DBのER図（最終モデル）
 memo/                         既存の参考画像
 .github/pull_request_template.md
 .github/workflows/ci.yml
