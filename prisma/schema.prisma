@@ -32,6 +32,7 @@ model Store {
 
   parts   Part[]
   designs Design[]
+  orders  Order[]
 
   @@map("stores")
 }
@@ -54,6 +55,7 @@ model Part {
   allergens  PartAllergen[]
   placements Placement[]
   fillings   DesignFilling[]
+  orderItems OrderItem[]
 
   @@unique([storeId, code])
   // 店舗を越えた参照を防ぐため、ほかの表から (id, store_id) の組で参照できるようにする（#30 の placements など）
@@ -115,6 +117,7 @@ model Design {
   store      Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
   placements Placement[]
   fillings   DesignFilling[]
+  orders     Order[]
 
   // 配置と中のフルーツが (id, store_id) の組で参照し、別の店舗のパーツを混ぜられないようにする
   @@unique([id, storeId])
@@ -165,4 +168,150 @@ model DesignFilling {
 
   @@id([designId, partId])
   @@map("design_fillings")
+}
+
+// ===== #31 注文・スナップショット・状態履歴 =====
+// 1注文1台。デザインは注文後も編集できるので、注文の中身はスナップショットと明細に固定する
+
+/// 注文の状態。pending から confirmed・expired・cancelled・rejected に分かれ、confirmed → in_production → ready → completed と進む
+enum OrderStatus {
+  pending // 仮押さえ中・決済待ち
+  confirmed // Webhook で決済の成功を確かめた
+  in_production // 店舗が製造を始めた
+  ready // 受け取れる
+  completed // 引き渡した
+  cancelled // 客または店舗の都合で取り消した
+  rejected // 製造できないなど、店舗が断った
+  expired // 15分を過ぎるなどで、注文が成り立たなかった
+
+  @@map("order_status")
+}
+
+/// 注文。会員・ゲストのどちらも、1注文1台
+model Order {
+  id                  String      @id @default(cuid())
+  storeId             String      @map("store_id")
+  /// 注文の元にしたデザイン。デザインが消えても注文は残る（中身はスナップショットにある）
+  sourceDesignId      String?     @map("source_design_id")
+  status              OrderStatus @default(pending)
+  /// 受取日（日本時間の日付）
+  pickupDate          DateTime    @map("pickup_date") @db.Date
+  /// 店舗・受取日ごとの連番。決済が確定したときに振る。表示は MMDD-001
+  pickupSequence      Int?        @map("pickup_sequence")
+  /// 小計（税抜・円）
+  subtotalExclTax     Int         @map("subtotal_excl_tax")
+  /// 税率（1万分率。8% は 800）
+  taxRateBps          Int         @map("tax_rate_bps")
+  /// 消費税（円）。小計 × 税率の切り捨て
+  taxAmount           Int         @map("tax_amount")
+  /// 合計（税込・円）
+  totalAmount         Int         @map("total_amount")
+  /// 展示・体験用の注文（実際には作らない）
+  isDemo              Boolean     @default(false) @map("is_demo")
+  /// 同じ注文を二重に作らないためのキー
+  idempotencyKey      String      @unique @map("idempotency_key")
+  /// アレルゲンの確認をした日時
+  allergenConfirmedAt DateTime?   @map("allergen_confirmed_at") @db.Timestamptz(3)
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store          Store                @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  sourceDesign   Design?              @relation(fields: [sourceDesignId], references: [id], onDelete: SetNull)
+  designSnapshot OrderDesignSnapshot?
+  contact        OrderContact?
+  items          OrderItem[]
+  statusLogs     OrderStatusLog[]
+  accessTokens   OrderAccessToken[]
+
+  // 受取番号 MMDD-連番 が、店舗・受取日の中で重ならないようにする。連番がまだ NULL の注文は何件あってもよい
+  @@unique([storeId, pickupDate, pickupSequence])
+  @@map("orders")
+}
+
+/// 注文したときのデザインの中身。あとから変えない
+model OrderDesignSnapshot {
+  orderId          String   @id @map("order_id")
+  /// configuration の形の版。形を変えたら上げる
+  schemaVersion    Int      @map("schema_version")
+  /// 色・飾り・配置・サイズなど、注文したときのデザインの全部
+  configuration    Json
+  /// 注文したときのアレルゲン（パーツごとの「含む」「同じ設備」）
+  allergenSnapshot Json     @map("allergen_snapshot")
+  capturedAt       DateTime @default(now()) @map("captured_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@map("order_design_snapshots")
+}
+
+/// 注文したときの連絡先（個人情報）。erase_after を過ぎたら行ごと消す
+model OrderContact {
+  orderId    String   @id @map("order_id")
+  name       String
+  email      String
+  phone      String
+  eraseAfter DateTime @map("erase_after") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@map("order_contacts")
+}
+
+/// 価格の明細。パーツの名前と単価を写して持つので、マスタを変えても過去の金額は変わらない
+model OrderItem {
+  id               String  @id @default(cuid())
+  orderId          String  @map("order_id")
+  /// 注文の中の行番号
+  lineNo           Int     @map("line_no")
+  /// 明細の種類（本体・飾り・色の追加料金など）
+  kind             String
+  /// 元にしたパーツ。パーツが消えても明細は残る
+  sourcePartId     String? @map("source_part_id")
+  /// 注文したときのパーツの名前
+  nameSnapshot     String  @map("name_snapshot")
+  /// 注文したときの単価（税抜・円）
+  unitPriceExclTax Int     @map("unit_price_excl_tax")
+  quantity         Int
+  /// 単価 × 数量（税抜・円）
+  lineTotalExclTax Int     @map("line_total_excl_tax")
+
+  order      Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  sourcePart Part? @relation(fields: [sourcePartId], references: [id], onDelete: SetNull)
+
+  @@unique([orderId, lineNo])
+  @@map("order_items")
+}
+
+/// 注文の状態を変えた記録。いつ・誰が・何から何へ変えたかを残す
+model OrderStatusLog {
+  id         String       @id @default(cuid())
+  orderId    String       @map("order_id")
+  /// 変える前の状態。注文を作ったときは NULL
+  fromStatus OrderStatus? @map("from_status")
+  toStatus   OrderStatus  @map("to_status")
+  /// 変えた人の種類（customer・store・system など）
+  actorType  String       @map("actor_type")
+  reason     String?
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_logs")
+}
+
+/// ゲストが注文を照会するためのトークン。トークン自体は保存せず、ハッシュだけを持つ
+model OrderAccessToken {
+  id        String    @id @default(cuid())
+  orderId   String    @map("order_id")
+  tokenHash String    @unique @map("token_hash")
+  /// 何に使えるか（照会・キャンセルなど）
+  scope     String
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("order_access_tokens")
 }
