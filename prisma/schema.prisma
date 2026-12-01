@@ -27,6 +27,12 @@ model Store {
   isActive          Boolean  @default(true) @map("is_active")
   /// 店舗の注記（同じ設備での製造など）。注文確認画面と製造指示書に出す
   contaminationNote String?  @map("contamination_note")
+  /// 最短で何日後から受け取れるか（#46。企画書の例示値は3。CHECK 制約で0以上）
+  minLeadDays       Int      @default(3) @map("min_lead_days")
+  /// 何日後まで受け付けるか（#46。企画書の例示値は60。CHECK 制約で最短日数以上）
+  maxAdvanceDays    Int      @default(60) @map("max_advance_days")
+  /// 締切時刻（日本時間の "HH:MM"）。これ以降の注文は翌日から数える（#46。企画書の例示値は17:00）
+  orderCutoffTime   String   @default("17:00") @map("order_cutoff_time")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
