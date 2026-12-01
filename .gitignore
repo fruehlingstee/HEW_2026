@@ -10,3 +10,5 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 .vitest/
+/src/generated/prisma/
+!.env.example

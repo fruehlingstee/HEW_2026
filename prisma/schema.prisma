@@ -1,0 +1,9 @@
+// 表（model）はまだない。Issue #29〜#33 で足す
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}

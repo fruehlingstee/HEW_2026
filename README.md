@@ -35,6 +35,24 @@ npm run dev
 
 http://localhost:3000 を開くとCakeCanvasの名称とキャッチコピーが表示されます。この最小画面はDB・決済接続を必要としません。Windows PowerShellでnpmの実行ポリシーエラーが出る場合は `npm.cmd ci`、`npm.cmd run dev` を使用してください。
 
+### DB（Prisma）
+
+DBにはPrisma 7とNeon（PostgreSQL）を使います。表（model）は#29以降で追加します。`npm ci` のあとに `prisma generate` が自動で動き、`src/generated/prisma/` にコードを作ります（Gitには入れません）。
+
+接続先がなくても、画面の起動・チェック・ビルドは動きます。DBにつなぐときは、`.env.example` を `.env.local` にコピーして、Neonの接続先を書きます。`.env.local` はGitに入れず、値をリポジトリ・PR・Discordへ貼り付けないでください。
+
+```sh
+cp .env.example .env.local
+npm run db:validate
+```
+
+| 変数 | 使う場面 |
+|---|---|
+| `DATABASE_URL` | アプリからの接続（プーラー経由） |
+| `DIRECT_URL` | マイグレーション（直結） |
+
+詳しくは [開発手順と基盤の残作業](docs/development.md) の「DB（Prisma）」を参照してください。
+
 ## チェック
 
 ```sh
@@ -57,6 +75,10 @@ src/app/                      最小画面、共通レイアウト、CSS
 src/domain/                   デザインの型、入力チェック、料金計算（純粋関数とテスト）
 package.json                  開発コマンドと依存関係
 package-lock.json             npm ci用の固定依存関係
+prisma/                       DBの設計図（Prisma）
+prisma.config.ts              Prismaコマンドの設定
+src/server/db/                アプリからDBにつなぐ入り口
+.env.example                  接続先の変数名の見本（値は空）
 memo/                         既存の参考画像
 .github/pull_request_template.md
 .github/workflows/ci.yml
