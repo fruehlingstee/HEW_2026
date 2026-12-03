@@ -206,7 +206,7 @@ model Order {
   status              OrderStatus @default(pending)
   /// 受取日（日本時間の日付）
   pickupDate          DateTime    @map("pickup_date") @db.Date
-  /// 店舗・受取日ごとの連番。決済が確定したときに振る。表示は MMDD-001
+  /// 店舗・受取日ごとの連番。決済が確定したときに振る（#49）。表示は MMDD-001（受取番号）
   pickupSequence      Int?        @map("pickup_sequence")
   /// 小計（税抜・円）
   subtotalExclTax     Int         @map("subtotal_excl_tax")
@@ -314,12 +314,13 @@ model OrderStatusLog {
   @@map("order_status_logs")
 }
 
-/// ゲストが注文を照会するためのトークン。トークン自体は保存せず、ハッシュだけを持つ
+/// ゲストが注文を照会するためのトークン。トークン自体は保存せず、ハッシュだけを持つ（#49）
 model OrderAccessToken {
   id        String    @id @default(cuid())
   orderId   String    @map("order_id")
+  /// トークンの SHA-256（16進64文字）。CHECK 制約で、この形以外（生のトークンなど）は入らない
   tokenHash String    @unique @map("token_hash")
-  /// 何に使えるか（照会・キャンセルなど）
+  /// 何に使えるか。guest_order＝ゲストの照会・キャンセルの申し込み・返金状況の確認
   scope     String
   expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
@@ -545,4 +546,24 @@ model PlatformFee {
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
   @@map("platform_fees")
+}
+
+// ===== #49 回数制限 =====
+// v4 の rate_limits。Vercel の関数はメモリを共有しないので、回数は DB に持つ。何回・何分かは処理側の決まり（src/domain/rate-limit-rules.ts）
+
+/// 操作の回数。最初の1回から決まった長さ（15分）を1つの枠として数え、枠が終わったら数え直す
+model RateLimit {
+  /// 何の操作か（order_lookup＝照会、order_cancel＝キャンセル）
+  scope           String
+  /// 誰の操作か（トークンや「トークン＋IP」）のハッシュ。CHECK 制約で SHA-256 の16進64文字だけ（生の IP やトークンは入らない）
+  keyHash         String    @map("key_hash")
+  /// 今の枠が始まった日時
+  windowStartedAt DateTime  @map("window_started_at") @db.Timestamptz(3)
+  /// 今の枠の中で数えた回数（上限を超えたあとも数える。CHECK 制約で1以上）
+  attempts        Int
+  /// 上限を超えて止めている期限（今の枠の終わり）。止めていなければ NULL
+  blockedUntil    DateTime? @map("blocked_until") @db.Timestamptz(3)
+
+  @@id([scope, keyHash])
+  @@map("rate_limits")
 }
