@@ -113,14 +113,14 @@ describe("解放", () => {
 describe("確定（決済の成功）", () => {
   it("仮押さえを確定に移し、注文を confirmed にする", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
-    expect(await confirmReservation(prisma, reservation.orderId, minutes(5))).toEqual({ confirmed: true });
+    expect(await confirmReservation(prisma, reservation.orderId, minutes(5))).toEqual({ confirmed: true, pickupNumber: "1210-001" });
     expect(await statusOf(reservation.orderId)).toEqual({ order: "confirmed", hold: { status: "confirmed", expiresAt: null }, logs: ["-→pending", "pending→confirmed"] });
   });
 
-  it("2回目の Webhook では何もしない", async () => {
+  it("2回目の Webhook では何もしない（受取番号は1回目と同じものを返す）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
     await confirmReservation(prisma, reservation.orderId, minutes(5));
-    expect(await confirmReservation(prisma, reservation.orderId, minutes(6))).toEqual({ confirmed: false });
+    expect(await confirmReservation(prisma, reservation.orderId, minutes(6))).toEqual({ confirmed: false, pickupNumber: "1210-001" });
     expect((await statusOf(reservation.orderId)).logs).toHaveLength(2);
   });
 
@@ -135,7 +135,7 @@ describe("確定（決済の成功）", () => {
   it("期限が過ぎてから決済が成功しても、空きがあれば確定し直す", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
     expect(await remainingOn(DATE, minutes(20))).toBe(5); // ここで期限切れとして解放される
-    expect(await confirmReservation(prisma, reservation.orderId, minutes(21))).toEqual({ confirmed: true });
+    expect(await confirmReservation(prisma, reservation.orderId, minutes(21))).toEqual({ confirmed: true, pickupNumber: "1210-001" });
     expect(await statusOf(reservation.orderId)).toMatchObject({ order: "confirmed", hold: { status: "confirmed" }, logs: ["-→pending", "pending→expired", "expired→confirmed"] });
     expect(await remainingOn(DATE, minutes(21))).toBe(4);
   });
@@ -151,5 +151,42 @@ describe("確定（決済の成功）", () => {
     const reservation = await reservePickup(prisma, input(), NOW);
     await releaseReservation(prisma, reservation.orderId, "customer_cancelled", minutes(1));
     await expect(confirmReservation(prisma, reservation.orderId, minutes(2))).rejects.toMatchObject({ code: "order_closed" });
+  });
+});
+
+describe("受取番号（#49）", () => {
+  const sequenceOf = async (orderId: string) => (await prisma.order.findUniqueOrThrow({ where: { id: orderId }, select: { pickupSequence: true } })).pickupSequence;
+
+  it("決済が確定した順に、受取日ごとの連番を振る（MMDD-3桁）", async () => {
+    const a = await reservePickup(prisma, input(), NOW);
+    const b = await reservePickup(prisma, input(), NOW);
+    const c = await reservePickup(prisma, input({ pickupDate: "2026-12-11" }), NOW);
+    expect((await confirmReservation(prisma, b.orderId, minutes(1))).pickupNumber).toBe("1210-001");
+    expect((await confirmReservation(prisma, a.orderId, minutes(2))).pickupNumber).toBe("1210-002");
+    expect((await confirmReservation(prisma, c.orderId, minutes(3))).pickupNumber).toBe("1211-001");
+    expect([await sequenceOf(a.orderId), await sequenceOf(b.orderId), await sequenceOf(c.orderId)]).toEqual([2, 1, 1]);
+  });
+
+  it("別の店舗は別に数える（同じ受取日でも 001 から）", async () => {
+    await prisma.store.create({ data: { id: "other-store", slug: "other", name: "別の店舗", timezone: "Asia/Tokyo" } });
+    await prisma.storeWeeklyCapacity.createMany({ data: Array.from({ length: 7 }, (_, weekday) => ({ storeId: "other-store", weekday, capacityPoints: 5 })) });
+    const demo = await reservePickup(prisma, input(), NOW);
+    const other = await reservePickup(prisma, input({ storeId: "other-store" }), NOW);
+    expect((await confirmReservation(prisma, demo.orderId, minutes(1))).pickupNumber).toBe("1210-001");
+    expect((await confirmReservation(prisma, other.orderId, minutes(1))).pickupNumber).toBe("1210-001");
+  });
+
+  it("確定していない注文（決済待ち・取り消し）には振らない", async () => {
+    const pending = await reservePickup(prisma, input(), NOW);
+    const cancelled = await reservePickup(prisma, input(), NOW);
+    await releaseReservation(prisma, cancelled.orderId, "customer_cancelled", minutes(1));
+    expect([await sequenceOf(pending.orderId), await sequenceOf(cancelled.orderId)]).toEqual([null, null]);
+  });
+
+  it("5件を一度に確定しても、番号は重ならない", async () => {
+    const reservations = [];
+    for (let i = 0; i < 5; i++) reservations.push(await reservePickup(prisma, input(), NOW));
+    const results = await Promise.all(reservations.map((r) => confirmReservation(prisma, r.orderId, minutes(1))));
+    expect(results.map((r) => r.pickupNumber).sort()).toEqual(["1210-001", "1210-002", "1210-003", "1210-004", "1210-005"]);
   });
 });
