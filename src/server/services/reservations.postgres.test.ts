@@ -4,7 +4,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { describe, expect, it } from "vitest";
 import { pickupWindow } from "../../domain/pickup-dates";
 import { PrismaClient } from "../../generated/prisma/client";
-import { createPaymentIntentForOrder, handlePaymentEvent } from "./payments";
+import { settlePayment } from "./payments";
 import { consumeRateLimit } from "./rate-limits";
 import { confirmReservation, reservePickup } from "./reservations";
 
@@ -77,16 +77,16 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(results.map((r) => r.pickupNumber).sort()).toEqual([1, 2, 3, 4, 5].map((n) => `${mmdd}-00${n}`));
     }), 120_000);
 
-  it("同じ Webhook が同時に10回届いても、確定は1回だけ（#50）", () =>
+  it("「購入確定」が同時に10回押されても、確定は1回だけ（#50）", () =>
     withTestStore(async (prisma, storeId, date) => {
       const reserved = await reservePickup(prisma, reservation(storeId, date, 0));
-      const paymentIntentId = `pi_${storeId}`;
-      await createPaymentIntentForOrder(prisma, { createPaymentIntent: async () => ({ id: paymentIntentId, clientSecret: "test" }) }, reserved.orderId);
-      const event = { id: `evt_${storeId}`, type: "payment_intent.succeeded", paymentIntentId, orderId: reserved.orderId, amount: 2700, currency: "jpy" };
-      const results = await Promise.all(Array.from({ length: 10 }, () => handlePaymentEvent(prisma, event)));
-      expect(results.map((r) => r.outcome).sort()).toEqual([...Array(9).fill("duplicate"), "processed"]);
+      const results = await Promise.allSettled(Array.from({ length: 10 }, () => settlePayment(prisma, reserved.orderId, true)));
+      const reasons = results.filter((r) => r.status === "rejected").map((r) => (r as PromiseRejectedResult).reason?.code ?? String((r as PromiseRejectedResult).reason));
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(reasons).toEqual(Array(9).fill("not_payable"));
       expect(await prisma.orderStatusLog.count({ where: { orderId: reserved.orderId, toStatus: "confirmed" } })).toBe(1);
-      expect(await prisma.webhookEvent.count({ where: { eventId: event.id } })).toBe(1);
+      expect(await prisma.payment.count({ where: { orderId: reserved.orderId } })).toBe(1);
+      expect(await prisma.webhookEvent.count({ where: { payment: { orderId: reserved.orderId } } })).toBe(1);
     }), 120_000);
 
   it("回数制限を同時に40回数えても、数えもれがなく、通すのは30回だけ（#49）", async () => {
