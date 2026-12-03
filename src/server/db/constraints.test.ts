@@ -172,6 +172,12 @@ describe("重複", () => {
     await db.exec(mail("e1"));
     expect(await rejectionOf(mail("e2"))).toContain("email_deliveries_dedupe_key_key");
   });
+
+  it("同じ操作・同じキーの回数は1行だけ（#49）", async () => {
+    const count = `INSERT INTO rate_limits (scope, key_hash, window_started_at, attempts) VALUES ('order_lookup', '${"a".repeat(64)}', now(), 1)`;
+    await db.exec(count);
+    expect(await rejectionOf(count)).toContain("rate_limits_pkey");
+  });
 });
 
 describe("削除と孤児データ", () => {
@@ -216,6 +222,12 @@ describe("CHECK 制約", () => {
     `INSERT INTO capacity_holds (id, order_id, store_id, pickup_date, points, status, expires_at) VALUES ('h', 'order-1', 'demo-store', '2026-12-24', 1, '${status}', ${expiresAt})`;
   const refund = (rateBps: number, amount: number, status: string) =>
     `INSERT INTO refunds (id, payment_id, provider, idempotency_key, rate_bps, amount, reason, status) VALUES ('r', 'pay-1', 'stripe', 'k', ${rateBps}, ${amount}, '理由', '${status}')`;
+  // SHA-256 の16進64文字の見本
+  const HASH = "0123456789abcdef".repeat(4);
+  const token = (tokenHash: string) =>
+    `INSERT INTO order_access_tokens (id, order_id, token_hash, scope, expires_at) VALUES ('t', 'order-1', '${tokenHash}', 'guest_order', now() + interval '30 days')`;
+  const rateLimit = (keyHash: string, attempts: number, blockedUntil = "NULL") =>
+    `INSERT INTO rate_limits (scope, key_hash, window_started_at, attempts, blocked_until) VALUES ('order_lookup', '${keyHash}', now(), ${attempts}, ${blockedUntil})`;
 
   beforeEach(async () => {
     await addOrder();
@@ -230,6 +242,8 @@ describe("CHECK 制約", () => {
     expect(await rejectionOf(item(150, 2, 300))).toBe("");
     expect(await rejectionOf(hold("held", "now() + interval '15 minutes'"))).toBe("");
     expect(await rejectionOf(refund(0, 0, "not_refundable"))).toBe("");
+    expect(await rejectionOf(token(HASH))).toBe("");
+    expect(await rejectionOf(rateLimit(HASH, 31, "now() + interval '15 minutes'"))).toBe("");
   });
 
   it.each([
@@ -250,6 +264,10 @@ describe("CHECK 制約", () => {
     { label: "確定したのに期限が残っている", sql: hold("confirmed", "now()"), constraint: "capacity_holds_expires_check" },
     { label: "返金不可なのに金額がある", sql: refund(0, 100, "not_refundable"), constraint: "refunds_not_refundable_check" },
     { label: "返金率 150%", sql: refund(15000, 100, "pending"), constraint: "refunds_amount_check" },
+    { label: "生のトークン（base64url 43文字）を保存する", sql: token("q5W0dA3bJr9xYk2LmN8pQs7TuVw1XyZ4aBcDeFgHiJk"), constraint: "order_access_tokens_token_hash_check" },
+    { label: "回数制限のキーに生の IP を入れる", sql: rateLimit("203.0.113.5", 1), constraint: "rate_limits_key_hash_check" },
+    { label: "回数0", sql: rateLimit(HASH, 0), constraint: "rate_limits_attempts_check" },
+    { label: "止める期限が枠の始まりより前", sql: rateLimit(HASH, 31, "now() - interval '1 minute'"), constraint: "rate_limits_blocked_check" },
   ])("$label は止まる", async ({ sql, constraint }) => {
     expect(await rejectionOf(sql)).toContain(constraint);
   });
