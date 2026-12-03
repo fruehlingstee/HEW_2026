@@ -178,6 +178,12 @@ describe("重複", () => {
     await db.exec(count);
     expect(await rejectionOf(count)).toContain("rate_limits_pkey");
   });
+
+  it("同じ編集用の合い札（のハッシュ）は、2つのデザインに付けられない（#38）", async () => {
+    const design = (id: string) => `INSERT INTO designs (id, store_id, sponge_color, cream_color, edit_token_hash, updated_at) VALUES ('${id}', 'demo-store', '#E8C795', '#FFFFFF', '${"b".repeat(64)}', now())`;
+    await db.exec(design("design-a"));
+    expect(await rejectionOf(design("design-b"))).toContain("designs_edit_token_hash_key");
+  });
 });
 
 describe("削除と孤児データ", () => {
@@ -243,6 +249,7 @@ describe("CHECK 制約", () => {
     expect(await rejectionOf(hold("held", "now() + interval '15 minutes'"))).toBe("");
     expect(await rejectionOf(refund(0, 0, "not_refundable"))).toBe("");
     expect(await rejectionOf(token(HASH))).toBe("");
+    expect(await rejectionOf(`INSERT INTO designs (id, store_id, sponge_color, cream_color, edit_token_hash, updated_at) VALUES ('d2', 'demo-store', '#E8C795', '#FFFFFF', '${HASH}', now())`)).toBe("");
     expect(await rejectionOf(rateLimit(HASH, 31, "now() + interval '15 minutes'"))).toBe("");
   });
 
@@ -265,6 +272,7 @@ describe("CHECK 制約", () => {
     { label: "返金不可なのに金額がある", sql: refund(0, 100, "not_refundable"), constraint: "refunds_not_refundable_check" },
     { label: "返金率 150%", sql: refund(15000, 100, "pending"), constraint: "refunds_amount_check" },
     { label: "生のトークン（base64url 43文字）を保存する", sql: token("q5W0dA3bJr9xYk2LmN8pQs7TuVw1XyZ4aBcDeFgHiJk"), constraint: "order_access_tokens_token_hash_check" },
+    { label: "編集用の合い札を生のまま保存する（#38）", sql: design("edit_token_hash", "'q5W0dA3bJr9xYk2LmN8pQs7TuVw1XyZ4aBcDeFgHiJk'"), constraint: "designs_edit_token_hash_check" },
     { label: "回数制限のキーに生の IP を入れる", sql: rateLimit("203.0.113.5", 1), constraint: "rate_limits_key_hash_check" },
     { label: "回数0", sql: rateLimit(HASH, 0), constraint: "rate_limits_attempts_check" },
     { label: "止める期限が枠の始まりより前", sql: rateLimit(HASH, 31, "now() - interval '1 minute'"), constraint: "rate_limits_blocked_check" },

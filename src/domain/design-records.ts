@@ -1,10 +1,11 @@
-// DB のデザインの行（designs・placements・design_fillings）を、画面と料金計算が使う Design の形に組み立て直す（Issue #48）。
+// DB のデザインの行（designs・placements・design_fillings）と、画面と料金計算が使う Design の形を、行き来させる（読む：Issue #48、保存する：Issue #38）。
 // 座標の約束は補完案 G-8：上面図の x → position_x、y → position_z、向き → rotation_y（度）、プレートの傾き → rotation_x（0 か 60 度）。
 // 組み立てたあと parseDesign を通すので、色・位置・飾りの上限・番号の重なりは、画面の保存と同じ決まりで確かめられる。
-import { fillingFromPartId } from "./fillings";
+import { fillingFromPartId, fillingPartId } from "./fillings";
 import { parseDesign, type Design } from "./model";
+import { getPhotoPlates } from "./photo-plate";
 import { PLATE_TILT_DEG } from "./plate";
-import { TOPPINGS, isToppingKind } from "./toppings";
+import { TOPPINGS, isAccent, isTintable, isToppingKind } from "./toppings";
 
 /** メッセージプレートのパーツの呼び名（補完案 G-4：プレートは placements の1行） */
 export const PLATE_CODE = "plate";
@@ -71,4 +72,38 @@ export function designFromRecord(record: DesignRecord): Design {
       ? { style: plate.rotationX >= PLATE_TILT_DEG / 2 ? "tilted" : "flat", x: plate.positionX, y: plate.positionZ, rotation: plate.rotationY }
       : undefined,
   });
+}
+
+/**
+ * Design を DB の行の形にする（designFromRecord の逆。#38）。配置の番号は prototype の saveDesign と同じ順に振る：
+ * 上面の飾り（1から、並んでいる順）→ プレート。飾りの番号（id）は保存しないので、読み直すと 1 からの番号になる（prototype と同じ）。
+ * prototype は外周デコ・ナッペ・中のフルーツも配置の行にしていたが、ここでは外周デコとナッペは designs の列、中のフルーツは design_fillings に入れる。
+ * 色を変えられない飾り（苺など）の色は保存しない（NULL）。読むときは決まった色に戻る（prototype と同じ）。
+ * プレートがなければ、メッセージと置き方は保存しない（prototype と同じ）。写真プレートは保存先がないので断る（#69 の判定まで）。
+ */
+export function recordFromDesign(design: Design): DesignRecord {
+  if (getPhotoPlates(design).length > 0) throw new Error("写真プレートは、まだ保存できません。");
+  const items = design.items.map((item, i): PlacementRecord => ({
+    seqNo: i + 1,
+    code: item.kind,
+    positionX: item.x,
+    positionZ: item.y,
+    rotationX: 0,
+    rotationY: item.rotation,
+    color: isTintable(item.kind) || isAccent(item.kind) ? item.color : null,
+  }));
+  const layout = design.plateLayout;
+  const plate: PlacementRecord[] = design.plate
+    ? [{ seqNo: items.length + 1, code: PLATE_CODE, positionX: layout.x, positionZ: layout.y, rotationX: layout.style === "tilted" ? PLATE_TILT_DEG : 0, rotationY: layout.rotation, color: null }]
+    : [];
+  return {
+    cakeSize: design.size ?? 5,
+    spongeColor: design.sponge,
+    creamColor: design.cream,
+    messageText: design.plate ? design.message : null,
+    borderStyle: design.border,
+    nappe: design.nappe,
+    placements: [...items, ...plate],
+    fillingCodes: design.fillings.map(fillingPartId),
+  };
 }

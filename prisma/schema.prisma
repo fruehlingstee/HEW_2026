@@ -117,9 +117,12 @@ model Design {
   nappe          Boolean  @default(false)
   /// 保存のたびに1つ増やす。同時に編集したときの上書きを防ぐ
   version        Int      @default(1)
-  /// 共有URLのトークンのハッシュ。トークン自体は保存しない。共有していなければ NULL
+  /// 共有URLのトークンのハッシュ（v4 の列）。今は使わず、いつも NULL。共有はデザインを URL に埋め込み、サーバーには保存しない（prototype と同じ。#38）
   shareTokenHash String?  @unique @map("share_token_hash")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// 編集用の合い札のハッシュ（SHA-256 の16進64文字。CHECK 制約）。合い札そのものは保存しない（#38）。
+  /// 会員の表がまだないので、作ったときに渡す合い札で、読む人・更新する人を確かめる（prototype のゲスト用 Cookie の代わり）。NULL なら誰も読めず、更新もできない
+  editTokenHash  String?  @unique @map("edit_token_hash")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   store      Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
