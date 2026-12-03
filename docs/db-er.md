@@ -78,6 +78,7 @@ erDiagram
     bool nappe
     int version
     text share_token_hash UK "NULL可"
+    text edit_token_hash UK "NULL可"
     timestamptz created_at
     timestamptz updated_at
   }
@@ -279,6 +280,7 @@ erDiagram
 | `email_deliveries` | `last_error` を足す | 送信の失敗の記録 |
 | `platform_fees` | 新しい表 | 返金後に店舗へ残る金額の3%（v4に未収録） |
 | `order_access_tokens` | `token_hash` を SHA-256 の16進64文字だけにする CHECK 制約 | 生のトークンを保存できなくする（#49） |
+| `designs` | `edit_token_hash` を足す（一意・NULL 可・SHA-256 の16進64文字だけの CHECK 制約） | 会員の表がまだないので、作ったときに渡す編集用の合い札で、読む人・更新する人を確かめる（#38。prototype のゲスト用 Cookie の代わり）。`share_token_hash` は使わない（共有はデザインを URL に埋め込む。prototype と同じ） |
 | `rate_limits` | v4 のとおりに作り、`key_hash` は16進64文字だけ・`attempts` は1以上・`blocked_until` は枠の始まりより後、の CHECK 制約を足す | 生の IP やトークンを入れない（#49） |
 
 ## まだ作っていないv4の表

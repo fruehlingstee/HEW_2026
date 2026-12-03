@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { describe, expect, it } from "vitest";
+import { emptyDesign } from "../../domain/model";
 import { pickupWindow } from "../../domain/pickup-dates";
 import { PrismaClient } from "../../generated/prisma/client";
+import { createDesign, updateDesign } from "./designs";
 import { settlePayment } from "./payments";
 import { consumeRateLimit } from "./rate-limits";
 import { confirmReservation, reservePickup } from "./reservations";
 
-// 本物の PostgreSQL で、10本の接続から同時に処理し、ロックや1文での数え方が本当に効くかを確かめる（Issue #47・#49・#50 の統合テスト）。
+// 本物の PostgreSQL で、10本の接続から同時に処理し、ロックや1文での数え方が本当に効くかを確かめる（Issue #38・#47・#49・#50 の統合テスト）。
 // pglite は接続が1つなので、同時実行はここでしか確かめられない。
 // ふだんの npm test と CI では動かない（飛ばす）。動かすときは、開発用の DB（Production ではない）を .env.local の DIRECT_URL に書き、
 // マイグレーションを当ててから（npm.cmd run db:deploy）
@@ -39,6 +41,10 @@ async function withTestStore(run: (prisma: PrismaClient, storeId: string, date: 
     await prisma.orderStatusLog.deleteMany({ where: { order: { storeId } } });
     await prisma.capacityHold.deleteMany({ where: { storeId } });
     await prisma.order.deleteMany({ where: { storeId } });
+    await prisma.designFilling.deleteMany({ where: { storeId } });
+    await prisma.placement.deleteMany({ where: { storeId } });
+    await prisma.design.deleteMany({ where: { storeId } });
+    await prisma.part.deleteMany({ where: { storeId } });
     await prisma.dailyCapacity.deleteMany({ where: { storeId } });
     await prisma.storeWeeklyCapacity.deleteMany({ where: { storeId } });
     await prisma.store.deleteMany({ where: { id: storeId } });
@@ -87,6 +93,31 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(await prisma.orderStatusLog.count({ where: { orderId: reserved.orderId, toStatus: "confirmed" } })).toBe(1);
       expect(await prisma.payment.count({ where: { orderId: reserved.orderId } })).toBe(1);
       expect(await prisma.webhookEvent.count({ where: { payment: { orderId: reserved.orderId } } })).toBe(1);
+    }), 120_000);
+
+  it("同じ版のデザインを同時に10回保存しても、通るのは1回だけ（#38）", () =>
+    withTestStore(async (prisma, storeId) => {
+      await prisma.part.createMany({
+        data: [
+          { id: `${storeId}-base`, storeId, code: "base", kind: "base", name: "5号ケーキ", unitPriceExclTax: 2500, assetKey: "procedural/base", assetVersion: "2" },
+          { id: `${storeId}-strawberry`, storeId, code: "strawberry", kind: "standard", name: "苺", unitPriceExclTax: 150, assetKey: "fruits/strawberry", assetVersion: "1" },
+        ],
+      });
+      const created = await createDesign(prisma, { storeSlug: storeId, design: { ...emptyDesign(), border: "none" } });
+      const save = (i: number) =>
+        updateDesign(prisma, {
+          storeSlug: storeId,
+          designId: created.designId,
+          editToken: created.editToken,
+          expectedVersion: 1,
+          design: { ...emptyDesign(), border: "none", items: [{ id: 1, kind: "strawberry", x: i, y: 0, rotation: 0, color: "#CA3048" }] },
+        });
+      const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => save(i)));
+      const reasons = results.filter((r) => r.status === "rejected").map((r) => (r as PromiseRejectedResult).reason?.code ?? String((r as PromiseRejectedResult).reason));
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(reasons).toEqual(Array(9).fill("version_conflict"));
+      expect((await prisma.design.findUniqueOrThrow({ where: { id: created.designId } })).version).toBe(2);
+      expect(await prisma.placement.count({ where: { designId: created.designId } })).toBe(1); // 配置が二重にならない
     }), 120_000);
 
   it("回数制限を同時に40回数えても、数えもれがなく、通すのは30回だけ（#49）", async () => {
