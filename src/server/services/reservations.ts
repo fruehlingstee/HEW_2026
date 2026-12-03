@@ -240,30 +240,36 @@ export async function releaseReservation(db: PrismaClient, orderId: string, reas
 }
 
 /**
- * 決済の成功（Webhook）で、仮押さえを確定に移し、注文を confirmed にして、受取番号を振る（#49）。2回目のWebhookでは何もしない。
+ * 決済の成功で、仮押さえを確定に移し、注文を confirmed にして、受取番号を振る（#49）。2回目では何もしない。
  * 期限が過ぎたあとに決済が成功したときは、空きがあれば確定し直し、なければ capacity_gone（返金が必要）にする。
  */
 export async function confirmReservation(db: PrismaClient, orderId: string, now: Date = new Date()): Promise<Confirmation> {
-  return db.$transaction(async (tx) => {
-    const { storeId, date, day, hold, order } = await lockHold(tx, orderId);
-    if (hold.status === "confirmed") {
-      return { confirmed: false, pickupNumber: order.pickupSequence === null ? null : formatPickupNumber(date, order.pickupSequence) };
-    }
-    if (order.status !== "pending" && order.status !== "expired") {
-      throw new ReservationError("order_closed", "この注文は取り消し済みです。返金が必要です。");
-    }
-    const expired = hold.status === "released" || (hold.expiresAt !== null && hold.expiresAt <= now);
-    if (expired) {
-      // この仮押さえは期限切れなので、使用の合計に入っていない。入れても上限を超えないかを確かめる
-      const remaining = day.is_closed ? 0 : day.capacity_points - (await usedPoints(tx, storeId, date, now));
-      if (remaining < hold.points) throw new ReservationError("capacity_gone", "決済のあいだに受付枠がなくなりました。返金が必要です。");
-    }
-    const pickupSequence = await nextPickupSequence(tx, storeId, date);
-    await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "confirmed", expiresAt: null } });
-    await tx.order.update({ where: { id: orderId }, data: { status: "confirmed", pickupSequence } });
-    await tx.orderStatusLog.create({
-      data: { orderId, fromStatus: order.status, toStatus: "confirmed", actorType: "system", reason: expired ? "期限切れのあとの決済成功（枠を取り直した）" : "決済の成功（Webhook）", createdAt: now },
-    });
-    return { confirmed: true, pickupNumber: formatPickupNumber(date, pickupSequence) };
-  }, TX_OPTIONS);
+  return db.$transaction((tx) => confirmInTransaction(tx, orderId, now), TX_OPTIONS);
+}
+
+/**
+ * confirmReservation の中身。呼び出し側のトランザクションの中で使う
+ * （#50 の模擬決済は、決済の記録と確定を1つのトランザクションで行う。確定できなければ、決済の記録ごと取り消す）。
+ */
+export async function confirmInTransaction(tx: Tx, orderId: string, now: Date): Promise<Confirmation> {
+  const { storeId, date, day, hold, order } = await lockHold(tx, orderId);
+  if (hold.status === "confirmed") {
+    return { confirmed: false, pickupNumber: order.pickupSequence === null ? null : formatPickupNumber(date, order.pickupSequence) };
+  }
+  if (order.status !== "pending" && order.status !== "expired") {
+    throw new ReservationError("order_closed", "この注文は取り消し済みです。返金が必要です。");
+  }
+  const expired = hold.status === "released" || (hold.expiresAt !== null && hold.expiresAt <= now);
+  if (expired) {
+    // この仮押さえは期限切れなので、使用の合計に入っていない。入れても上限を超えないかを確かめる
+    const remaining = day.is_closed ? 0 : day.capacity_points - (await usedPoints(tx, storeId, date, now));
+    if (remaining < hold.points) throw new ReservationError("capacity_gone", "決済のあいだに受付枠がなくなりました。返金が必要です。");
+  }
+  const pickupSequence = await nextPickupSequence(tx, storeId, date);
+  await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "confirmed", expiresAt: null } });
+  await tx.order.update({ where: { id: orderId }, data: { status: "confirmed", pickupSequence } });
+  await tx.orderStatusLog.create({
+    data: { orderId, fromStatus: order.status, toStatus: "confirmed", actorType: "system", reason: expired ? "期限切れのあとの決済成功（枠を取り直した）" : "模擬決済の成功", createdAt: now },
+  });
+  return { confirmed: true, pickupNumber: formatPickupNumber(date, pickupSequence) };
 }
