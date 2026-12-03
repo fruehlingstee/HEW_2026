@@ -4,10 +4,11 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { describe, expect, it } from "vitest";
 import { pickupWindow } from "../../domain/pickup-dates";
 import { PrismaClient } from "../../generated/prisma/client";
+import { createPaymentIntentForOrder, handlePaymentEvent } from "./payments";
 import { consumeRateLimit } from "./rate-limits";
 import { confirmReservation, reservePickup } from "./reservations";
 
-// 本物の PostgreSQL で、10本の接続から同時に処理し、ロックや1文での数え方が本当に効くかを確かめる（Issue #47・#49 の統合テスト）。
+// 本物の PostgreSQL で、10本の接続から同時に処理し、ロックや1文での数え方が本当に効くかを確かめる（Issue #47・#49・#50 の統合テスト）。
 // pglite は接続が1つなので、同時実行はここでしか確かめられない。
 // ふだんの npm test と CI では動かない（飛ばす）。動かすときは、開発用の DB（Production ではない）を .env.local の DIRECT_URL に書き、
 // マイグレーションを当ててから（npm.cmd run db:deploy）
@@ -33,6 +34,8 @@ async function withTestStore(run: (prisma: PrismaClient, storeId: string, date: 
     await prisma.storeWeeklyCapacity.createMany({ data: Array.from({ length: 7 }, (_, weekday) => ({ storeId, weekday, capacityPoints: 5 })) });
     await run(prisma, storeId, date);
   } finally {
+    await prisma.webhookEvent.deleteMany({ where: { payment: { order: { storeId } } } });
+    await prisma.payment.deleteMany({ where: { order: { storeId } } });
     await prisma.orderStatusLog.deleteMany({ where: { order: { storeId } } });
     await prisma.capacityHold.deleteMany({ where: { storeId } });
     await prisma.order.deleteMany({ where: { storeId } });
@@ -72,6 +75,18 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       const results = await Promise.all(reserved.map((r) => confirmReservation(prisma, r.orderId)));
       const mmdd = date.slice(5).replace("-", "");
       expect(results.map((r) => r.pickupNumber).sort()).toEqual([1, 2, 3, 4, 5].map((n) => `${mmdd}-00${n}`));
+    }), 120_000);
+
+  it("同じ Webhook が同時に10回届いても、確定は1回だけ（#50）", () =>
+    withTestStore(async (prisma, storeId, date) => {
+      const reserved = await reservePickup(prisma, reservation(storeId, date, 0));
+      const paymentIntentId = `pi_${storeId}`;
+      await createPaymentIntentForOrder(prisma, { createPaymentIntent: async () => ({ id: paymentIntentId, clientSecret: "test" }) }, reserved.orderId);
+      const event = { id: `evt_${storeId}`, type: "payment_intent.succeeded", paymentIntentId, orderId: reserved.orderId, amount: 2700, currency: "jpy" };
+      const results = await Promise.all(Array.from({ length: 10 }, () => handlePaymentEvent(prisma, event)));
+      expect(results.map((r) => r.outcome).sort()).toEqual([...Array(9).fill("duplicate"), "processed"]);
+      expect(await prisma.orderStatusLog.count({ where: { orderId: reserved.orderId, toStatus: "confirmed" } })).toBe(1);
+      expect(await prisma.webhookEvent.count({ where: { eventId: event.id } })).toBe(1);
     }), 120_000);
 
   it("回数制限を同時に40回数えても、数えもれがなく、通すのは30回だけ（#49）", async () => {
