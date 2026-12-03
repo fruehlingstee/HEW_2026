@@ -11,12 +11,7 @@ const prismaDir = new URL("../../../prisma/", import.meta.url);
 
 export type TestDatabase = { prisma: PrismaClient; stop: () => Promise<void> };
 
-/**
- * マイグレーション（名前＝日時の順）とシードを当てた DB を用意する。pglite は接続が1つなので、プールも1本にする。
- * 注意：DB のエラー（一意制約・CHECK 制約の違反など）が出ると、その次の1回の問い合わせが「Server has closed the connection」で失敗する
- * （そのあとはつなぎ直して動く。本物の PostgreSQL では起きない。#49 で確認）。
- * resetToSeed は最初にこれを吸収するが、DB のエラーを確かめるテストの中では、そのあとで DB を読まない。
- */
+/** マイグレーション（名前＝日時の順）とシードを当てた DB を用意する。pglite は接続が1つなので、プールも1本にする */
 export async function startTestDatabase(): Promise<TestDatabase> {
   const pglite = new PGlite();
   const migrationsDir = new URL("migrations/", prismaDir);
@@ -45,13 +40,10 @@ const seedStatements = readFileSync(new URL("seed.sql", prismaDir), "utf8")
   .filter((s) => s.split(/\r?\n/).some((line) => line.trim() !== "" && !line.trim().startsWith("--")));
 
 /**
- * シードだけが入った状態に戻す。テストで作った注文・デザイン・店舗・パーツ・回数制限などをすべて消し、シードを入れ直す。
+ * シードだけが入った状態に戻す。テストで作った注文・デザイン・店舗・パーツなどをすべて消し、シードを入れ直す。
  * 外部キーは RESTRICT なので、参照する側（子）から順に消す。
  */
 export async function resetToSeed(prisma: PrismaClient) {
-  // 前のテストで DB のエラーが出ていると、閉じられた接続が残っている（startTestDatabase の注意）。ここで1回使って捨て、つなぎ直す
-  await prisma.$queryRaw`SELECT 1`.catch(() => undefined);
-  await prisma.rateLimit.deleteMany();
   await prisma.orderStatusLog.deleteMany();
   await prisma.orderAccessToken.deleteMany();
   await prisma.orderItem.deleteMany();

@@ -1,5 +1,5 @@
 // ゲストの注文を作る（Issue #48）。1つのトランザクションで、
-// 受取日の仮押さえ（#47）→ 注文番号 → 連絡先 → 明細 → スナップショット（デザインと表示したアレルゲン）→ 照会トークン（#49）を保存する。
+// 受取日の仮押さえ（#47）→ 注文番号 → 連絡先 → 明細 → スナップショット（デザインと表示したアレルゲン）を保存する。
 // 金額は、ブラウザーから来た値を使わず、DB のデザインと店舗の単価からサーバーで計算する。
 // デザインはロックしない（統合DB案v4）。注文の中身はスナップショットと明細で固定するので、あとでデザインやマスタを変えても注文は変わらない。
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
@@ -7,7 +7,6 @@ import { designFromRecord } from "../../domain/design-records";
 import { messageError } from "../../domain/model";
 import { contactEraseAfter, validateOrderConsents, validateOrderContact } from "../../domain/order-contact";
 import { MissingPartError, priceOrder, type PartPrice } from "../../domain/order-lines";
-import { issueAccessToken } from "./order-access";
 import { TX_OPTIONS, reserveInTransaction } from "./reservations";
 
 /** 注文のスナップショットの形の版。configuration・allergen_snapshot の形を変えたら上げる */
@@ -49,11 +48,6 @@ export type CreatedOrder = {
   totalAmount: number;
   /** 同じキーの注文がすでにあり、それを返したとき true */
   replayed: boolean;
-  /**
-   * 照会トークン（#49）。照会 URL /orders/{注文番号}?t={トークン} に入れる。DB にはハッシュしかないので、ここでしか分からない。
-   * 同じキーの2回目は、前のトークンを返せないので新しく発行する（前のトークンもそのまま使える）
-   */
-  accessToken: string;
 };
 
 /** Prisma の JSON の列に入れられる形にする（undefined の項目を落とす） */
@@ -127,18 +121,8 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
       now,
     );
     if (reservation.replayed) {
-      const existing = await tx.order.findUniqueOrThrow({ where: { id: reservation.orderId }, select: { totalAmount: true, pickupDate: true } });
-      // トークンの期限は、先にできた注文の受取日で決める（DB の date 型は、JavaScript では UTC の0時の Date）
-      const accessToken = await issueAccessToken(tx, reservation.orderId, existing.pickupDate.toISOString().slice(0, 10));
-      return {
-        orderId: reservation.orderId,
-        orderNumber: reservation.orderNumber,
-        status: reservation.status,
-        expiresAt: reservation.expiresAt,
-        totalAmount: existing.totalAmount,
-        replayed: true,
-        accessToken,
-      };
+      const existing = await tx.order.findUniqueOrThrow({ where: { id: reservation.orderId }, select: { totalAmount: true } });
+      return { orderId: reservation.orderId, orderNumber: reservation.orderNumber, status: reservation.status, expiresAt: reservation.expiresAt, totalAmount: existing.totalAmount, replayed: true };
     }
     const orderId = reservation.orderId;
 
@@ -189,9 +173,6 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
     // 7. アレルゲンを確認した時刻
     await tx.order.update({ where: { id: orderId }, data: { allergenConfirmedAt: now } });
 
-    // 8. 照会トークン（DB にはハッシュだけ。生のトークンは返り値で1回だけ渡す）
-    const accessToken = await issueAccessToken(tx, orderId, input.pickupDate);
-
-    return { orderId, orderNumber: reservation.orderNumber, status: reservation.status, expiresAt: reservation.expiresAt, totalAmount: price.totalAmount, replayed: false, accessToken };
+    return { orderId, orderNumber: reservation.orderNumber, status: reservation.status, expiresAt: reservation.expiresAt, totalAmount: price.totalAmount, replayed: false };
   }, TX_OPTIONS);
 }

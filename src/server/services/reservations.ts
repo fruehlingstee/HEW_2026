@@ -1,10 +1,9 @@
-// 予約枠の15分の仮押さえ・解放・確定（Issue #47）。確定のときに受取番号を振る（#49）。
+// 予約枠の15分の仮押さえ・解放・確定（Issue #47）。
 // #32 の流れのとおり、その日の daily_capacity の行を SELECT … FOR UPDATE でロックし、同じ日の処理を1件ずつにする。
 // どの問い合わせも store_id で絞る。日付は日本時間の "YYYY-MM-DD"。
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { formatOrderNumber, orderNumberDate, orderNumberSequence } from "../../domain/order-number";
 import { isPickupDate, parsePickupRules, weekdayOf } from "../../domain/pickup-dates";
-import { formatPickupNumber } from "../../domain/pickup-number";
 
 /** 仮押さえの長さ（分） */
 export const HOLD_MINUTES = 15;
@@ -197,26 +196,9 @@ async function lockHold(tx: Tx, orderId: string) {
   const date = fromDbDate(found.pickupDate);
   const day = await lockDay(tx, found.storeId, date);
   const hold = await tx.capacityHold.findUniqueOrThrow({ where: { orderId }, select: { id: true, status: true, expiresAt: true, points: true } });
-  const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true, pickupSequence: true } });
+  const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
   return { storeId: found.storeId, date, day, hold, order };
 }
-
-/**
- * 受取番号の連番を振る（#49）。その店舗・受取日の、いちばん大きい連番＋1。
- * 呼ぶ前に lockHold でその日の行をロックしているので、同じ日の確定は1件ずつになり、同じ番号を2つ振らない（DB の一意制約でも止まる）。
- * 取り消された注文の番号も使ったままにする（店頭で番号を取り違えないように、別の注文に使い回さない）。
- */
-async function nextPickupSequence(tx: Tx, storeId: string, date: string): Promise<number> {
-  const result = await tx.order.aggregate({ where: { storeId, pickupDate: toDbDate(date) }, _max: { pickupSequence: true } });
-  return (result._max.pickupSequence ?? 0) + 1;
-}
-
-export type Confirmation = {
-  /** 今回確定したとき true。すでに確定済み（2回目の Webhook）なら false */
-  confirmed: boolean;
-  /** 受取番号（例 1210-023）。2回目の Webhook でも、1回目に振った番号を返す */
-  pickupNumber: string | null;
-};
 
 /**
  * 仮押さえを解放する（期限切れ・決済失敗・利用者の中断）。決済待ちの注文は expired か cancelled にする。
@@ -240,15 +222,13 @@ export async function releaseReservation(db: PrismaClient, orderId: string, reas
 }
 
 /**
- * 決済の成功（Webhook）で、仮押さえを確定に移し、注文を confirmed にして、受取番号を振る（#49）。2回目のWebhookでは何もしない。
+ * 決済の成功（Webhook）で、仮押さえを確定に移し、注文を confirmed にする。2回目のWebhookでは何もしない。
  * 期限が過ぎたあとに決済が成功したときは、空きがあれば確定し直し、なければ capacity_gone（返金が必要）にする。
  */
-export async function confirmReservation(db: PrismaClient, orderId: string, now: Date = new Date()): Promise<Confirmation> {
+export async function confirmReservation(db: PrismaClient, orderId: string, now: Date = new Date()): Promise<{ confirmed: boolean }> {
   return db.$transaction(async (tx) => {
     const { storeId, date, day, hold, order } = await lockHold(tx, orderId);
-    if (hold.status === "confirmed") {
-      return { confirmed: false, pickupNumber: order.pickupSequence === null ? null : formatPickupNumber(date, order.pickupSequence) };
-    }
+    if (hold.status === "confirmed") return { confirmed: false };
     if (order.status !== "pending" && order.status !== "expired") {
       throw new ReservationError("order_closed", "この注文は取り消し済みです。返金が必要です。");
     }
@@ -258,12 +238,11 @@ export async function confirmReservation(db: PrismaClient, orderId: string, now:
       const remaining = day.is_closed ? 0 : day.capacity_points - (await usedPoints(tx, storeId, date, now));
       if (remaining < hold.points) throw new ReservationError("capacity_gone", "決済のあいだに受付枠がなくなりました。返金が必要です。");
     }
-    const pickupSequence = await nextPickupSequence(tx, storeId, date);
     await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "confirmed", expiresAt: null } });
-    await tx.order.update({ where: { id: orderId }, data: { status: "confirmed", pickupSequence } });
+    await tx.order.update({ where: { id: orderId }, data: { status: "confirmed" } });
     await tx.orderStatusLog.create({
       data: { orderId, fromStatus: order.status, toStatus: "confirmed", actorType: "system", reason: expired ? "期限切れのあとの決済成功（枠を取り直した）" : "決済の成功（Webhook）", createdAt: now },
     });
-    return { confirmed: true, pickupNumber: formatPickupNumber(date, pickupSequence) };
+    return { confirmed: true };
   }, TX_OPTIONS);
 }

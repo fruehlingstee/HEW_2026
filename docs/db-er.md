@@ -4,7 +4,7 @@
 
 - 線のラベルは外部キーの列。`design_id, store_id` のように2列あるものは「組の外部キー」で、別の店舗のデザインやパーツを混ぜられないようにしている
 - PK＝主キー、FK＝外部キー、UK＝1列の一意制約。複数列の一意制約は下の表
-- `enum` は決まった選択肢だけを入れられる列。CHECK制約は `prisma/migrations/` の各 `migration.sql` の最後にある（初回は `20261201013000_init`、そのあと #48・#49 で足した）
+- `enum` は決まった選択肢だけを入れられる列。CHECK制約は `prisma/migrations/20261201013000_init/migration.sql` の最後にある
 
 ```mermaid
 erDiagram
@@ -236,13 +236,6 @@ erDiagram
     int amount
     timestamptz calculated_at
   }
-  rate_limits {
-    text scope PK
-    text key_hash PK
-    timestamptz window_started_at
-    int attempts
-    timestamptz blocked_until "NULL可"
-  }
 ```
 
 ## 複数列の主キー・一意制約
@@ -262,7 +255,6 @@ erDiagram
 | `payments` | (`provider`, `provider_payment_id`) | 同じPaymentIntentを2つの決済に付ける |
 | `refunds` | (`provider`, `provider_refund_id`) | 同じStripe返金を2回記録する |
 | `webhook_events` | (`provider`, `event_id`) | 同じWebhookを2回処理する |
-| `rate_limits` | (`scope`, `key_hash`) 主キー | 同じ操作・同じキーの回数を2行に分けて数える |
 
 ## 統合DB案v4からの変更
 
@@ -278,11 +270,9 @@ erDiagram
 | `refunds` | `rate_bps`・`last_error` を足す | 返金率と失敗の記録（企画書の返金の決まり） |
 | `email_deliveries` | `last_error` を足す | 送信の失敗の記録 |
 | `platform_fees` | 新しい表 | 返金後に店舗へ残る金額の3%（v4に未収録） |
-| `order_access_tokens` | `token_hash` を SHA-256 の16進64文字だけにする CHECK 制約 | 生のトークンを保存できなくする（#49） |
-| `rate_limits` | v4 のとおりに作り、`key_hash` は16進64文字だけ・`attempts` は1以上・`blocked_until` は枠の始まりより後、の CHECK 制約を足す | 生の IP やトークンを入れない（#49） |
 
 ## まだ作っていないv4の表
 
-会員・ギャラリー・体験の管理の10の表は、DBのIssue #29〜#34より後に企画へ加わったため、まだ作っていない（回数制限の `rate_limits` は #49 で作った）。作るときに、参照する列（`designs.user_id`・`designs.forked_from_publication_id`・`designs.demo_session_id`・`orders.user_id`・`orders.demo_session_id`・`order_status_logs.actor_user_id`・`email_deliveries.user_id`）も足す。
+会員・ギャラリー・体験の管理・回数制限の11の表は、DBのIssue #29〜#34より後に企画へ加わったため、まだ作っていない。作るときに、参照する列（`designs.user_id`・`designs.forked_from_publication_id`・`designs.demo_session_id`・`orders.user_id`・`orders.demo_session_id`・`order_status_logs.actor_user_id`・`email_deliveries.user_id`）も足す。
 
-`users`・`user_profiles`・`password_credentials`・`auth_sessions`・`auth_action_tokens`・`user_consents`・`store_memberships`・`design_publications`・`design_likes`・`demo_sessions`
+`users`・`user_profiles`・`password_credentials`・`auth_sessions`・`auth_action_tokens`・`user_consents`・`store_memberships`・`design_publications`・`design_likes`・`demo_sessions`・`rate_limits`

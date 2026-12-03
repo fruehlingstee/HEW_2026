@@ -2,8 +2,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { fullDesignRecord } from "../../domain/design-records.fixture";
 import type { PrismaClient } from "../../generated/prisma/client";
 import { resetToSeed, startTestDatabase, type TestDatabase } from "../db/test-database";
-import { hashAccessToken } from "../security/access-token";
-import { lookupGuestOrder } from "./order-access";
 import { createOrder, type CreateOrderInput } from "./orders";
 
 // メモリ上の PostgreSQL（pglite）をアプリと同じ Prisma でつなぐ（src/server/db/test-database.ts）。
@@ -84,7 +82,6 @@ const counts = async () => ({
   contacts: await prisma.orderContact.count(),
   items: await prisma.orderItem.count(),
   snapshots: await prisma.orderDesignSnapshot.count(),
-  tokens: await prisma.orderAccessToken.count(),
 });
 
 describe("注文を作る", () => {
@@ -140,31 +137,7 @@ describe("注文を作る", () => {
     const first = await createOrder(prisma, request, NOW);
     const second = await createOrder(prisma, request, NOW);
     expect(second).toMatchObject({ orderId: first.orderId, orderNumber: first.orderNumber, totalAmount: 4363, replayed: true });
-    // 照会トークンだけは2つ（1回目のトークンは保存していないので返せない。新しく発行する）
-    expect(await counts()).toEqual({ orders: 1, holds: 1, contacts: 1, items: 8, snapshots: 1, tokens: 2 });
-  });
-});
-
-describe("照会トークン（#49）", () => {
-  it("注文を作ると、照会トークンを返り値で1回だけ渡す。DB にはハッシュだけ", async () => {
-    const designId = await addDesign();
-    const created = await createOrder(prisma, input(designId), NOW);
-    expect(created.accessToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(await prisma.orderAccessToken.findMany({ where: { orderId: created.orderId }, select: { tokenHash: true, expiresAt: true } })).toEqual([
-      { tokenHash: hashAccessToken(created.accessToken), expiresAt: new Date("2027-01-08T15:00:00.000Z") }, // 受取日 12/10 の30日後の0時（日本時間）
-    ]);
-    expect(await lookupGuestOrder(prisma, { orderNumber: created.orderNumber, token: created.accessToken }, NOW)).toMatchObject({ status: "pending", totalAmount: 4363 });
-  });
-
-  it("同じキーの2回目は新しいトークンを返す。前のトークンもそのまま使える", async () => {
-    const designId = await addDesign();
-    const request = input(designId);
-    const first = await createOrder(prisma, request, NOW);
-    const second = await createOrder(prisma, request, NOW);
-    expect(second.accessToken).not.toBe(first.accessToken);
-    for (const token of [first.accessToken, second.accessToken]) {
-      expect(await lookupGuestOrder(prisma, { orderNumber: first.orderNumber, token }, NOW)).toMatchObject({ orderNumber: first.orderNumber });
-    }
+    expect(await counts()).toEqual({ orders: 1, holds: 1, contacts: 1, items: 8, snapshots: 1 });
   });
 });
 
@@ -203,7 +176,7 @@ describe("注文を受けないとき（注文も枠も作らない）", () => {
       fields: { phone: "電話番号を、0から始まる10〜11桁の数字で入力してください。" },
     });
     await expect(createOrder(prisma, input(designId, { consents: { allergenConfirmed: true } }), NOW)).rejects.toMatchObject({ code: "invalid_consents" });
-    expect(await counts()).toEqual({ orders: 0, holds: 0, contacts: 0, items: 0, snapshots: 0, tokens: 0 });
+    expect(await counts()).toEqual({ orders: 0, holds: 0, contacts: 0, items: 0, snapshots: 0 });
   });
 
   it("使えなくなったパーツがある", async () => {
@@ -230,6 +203,6 @@ describe("注文を受けないとき（注文も枠も作らない）", () => {
     const designId = await addDesign();
     await prisma.dailyCapacity.create({ data: { storeId: "demo-store", pickupDate: new Date("2026-12-10T00:00:00Z"), capacityPoints: 0 } });
     await expect(createOrder(prisma, input(designId), NOW)).rejects.toMatchObject({ code: "sold_out" });
-    expect(await counts()).toEqual({ orders: 0, holds: 0, contacts: 0, items: 0, snapshots: 0, tokens: 0 });
+    expect(await counts()).toEqual({ orders: 0, holds: 0, contacts: 0, items: 0, snapshots: 0 });
   });
 });
