@@ -78,13 +78,13 @@ function parseInput(value: unknown): Design {
 }
 
 /**
- * 使うパーツが、その店舗で使えるかを確かめ、呼び名 → パーツ ID の表を返す。断るときの文と順番は prototype の saveDesign と同じ。
+ * 使うパーツが、その店舗で使えるかを確かめ、店舗にあるパーツの ID（＝呼び名。prototype と同じ）を返す。断るときの文と順番は prototype の saveDesign と同じ。
  * プレートは「店舗にあればよい」（prototype と同じく提供中かは見ない）。写真プレートは #69 の判定まで受け付けない。
  */
-async function partIdsFor(db: Db, storeId: string, design: Design): Promise<Map<string, string>> {
-  const parts = await db.part.findMany({ where: { storeId }, select: { id: true, code: true, isActive: true } });
-  const byCode = new Map(parts.map((p) => [p.code, p]));
-  const active = (code: string) => byCode.get(code)?.isActive === true;
+async function partIdsFor(db: Db, storeId: string, design: Design): Promise<Set<string>> {
+  const parts = await db.part.findMany({ where: { storeId }, select: { id: true, isActive: true } });
+  const byId = new Map(parts.map((p) => [p.id, p]));
+  const active = (id: string) => byId.get(id)?.isActive === true;
   const refuse = (message: string) => new DesignError("parts_unavailable", message);
 
   if (!active(getCakeSpec(design.size).partId)) throw refuse("選択したサイズのケーキは提供停止中です。別のサイズを選んでください。");
@@ -92,9 +92,9 @@ async function partIdsFor(db: Db, storeId: string, design: Design): Promise<Map<
   if (design.fillings.some((kind) => !active(fillingPartId(kind)))) throw refuse("提供停止中の中のフルーツがあります。選択を外してください。");
   if (design.border !== "none" && !active(borderPartId(design.border))) throw refuse("提供停止中の外周デコが選ばれています。別の外周デコを選んでください。");
   if (design.nappe && !active(NAPPE_PART_ID)) throw refuse("ナッペは提供停止中です。「ナッペなし」を選んでください。");
-  if (design.plate && !byCode.has(PLATE_CODE)) throw refuse("メッセージプレートが見つかりません。");
+  if (design.plate && !byId.has(PLATE_CODE)) throw refuse("メッセージプレートが見つかりません。");
   if (getPhotoPlates(design).length > 0) throw refuse("写真プレートは、まだ使えません。写真を取り外してください。");
-  return new Map(parts.map((p) => [p.code, p.id]));
+  return new Set(parts.map((p) => p.id));
 }
 
 /** designs の列（配置と中のフルーツ以外） */
@@ -108,11 +108,10 @@ const columnsOf = (record: DesignRecord) => ({
 });
 
 /** 配置と中のフルーツの行を作る */
-async function writeRows(db: Db, designId: string, storeId: string, record: DesignRecord, partIds: Map<string, string>) {
+async function writeRows(db: Db, designId: string, storeId: string, record: DesignRecord, partIds: Set<string>) {
   const partId = (code: string) => {
-    const id = partIds.get(code);
-    if (!id) throw new Error(`パーツが見つかりません（${code}）。`); // partIdsFor で確かめたあとなので、ふつうは起きない
-    return id;
+    if (!partIds.has(code)) throw new Error(`パーツが見つかりません（${code}）。`); // partIdsFor で確かめたあとなので、ふつうは起きない
+    return code;
   };
   if (record.placements.length > 0) {
     await db.placement.createMany({
@@ -170,16 +169,16 @@ export async function getDesign(db: PrismaClient, input: { storeSlug: unknown; d
       nappe: true,
       placements: {
         orderBy: { seqNo: "asc" },
-        select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, part: { select: { code: true } } },
+        select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true },
       },
-      fillings: { select: { part: { select: { code: true } } } },
+      fillings: { select: { partId: true } },
     },
   });
   try {
     const design = designFromRecord({
       ...row,
-      placements: row.placements.map(({ part, ...p }) => ({ ...p, code: part.code })),
-      fillingCodes: row.fillings.map((f) => f.part.code),
+      placements: row.placements.map(({ partId, ...p }) => ({ ...p, code: partId })),
+      fillingCodes: row.fillings.map((f) => f.partId),
     });
     return { designId, version: row.version, design };
   } catch (error) {

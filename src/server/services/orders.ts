@@ -80,9 +80,9 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
         nappe: true,
         placements: {
           orderBy: { seqNo: "asc" },
-          select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, part: { select: { code: true } } },
+          select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true },
         },
-        fillings: { select: { part: { select: { code: true } } } },
+        fillings: { select: { partId: true } },
       },
     });
     if (!record) throw new OrderError("design_not_found", "デザインが見つかりません。");
@@ -90,8 +90,8 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
     try {
       design = designFromRecord({
         ...record,
-        placements: record.placements.map(({ part, ...p }) => ({ ...p, code: part.code })),
-        fillingCodes: record.fillings.map((f) => f.part.code),
+        placements: record.placements.map(({ partId, ...p }) => ({ ...p, code: partId })),
+        fillingCodes: record.fillings.map((f) => f.partId),
       });
     } catch (error) {
       throw new OrderError("invalid_design", error instanceof Error ? error.message : "デザインの形式が正しくありません。");
@@ -99,9 +99,9 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
     const messageProblem = messageError(design);
     if (messageProblem) throw new OrderError("invalid_design", messageProblem);
 
-    // 2. 店舗の、新しく使えるパーツの単価で明細と金額を作る
-    const parts = await tx.part.findMany({ where: { storeId: input.storeId, isActive: true }, select: { id: true, code: true, name: true, unitPriceExclTax: true } });
-    const prices: Record<string, PartPrice> = Object.fromEntries(parts.map((p) => [p.code, { name: p.name, unitPriceExclTax: p.unitPriceExclTax }]));
+    // 2. 店舗の、新しく使えるパーツの単価で明細と金額を作る（パーツの ID は呼び名。prototype と同じ）
+    const parts = await tx.part.findMany({ where: { storeId: input.storeId, isActive: true }, select: { id: true, kind: true, name: true, unitPriceExclTax: true } });
+    const prices: Record<string, PartPrice> = Object.fromEntries(parts.map((p) => [p.id, { kind: p.kind, name: p.name, unitPriceExclTax: p.unitPriceExclTax }]));
     let price;
     try {
       price = priceOrder(design, prices);
@@ -145,14 +145,13 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
     // 4. 連絡先（受取日の30日後に消す）
     await tx.orderContact.create({ data: { orderId, ...contact.contact, eraseAfter: contactEraseAfter(input.pickupDate) } });
 
-    // 5. 明細（パーツの名前と単価を、注文した時点の値で写す）
-    const partIds = new Map(parts.map((p) => [p.code, p.id]));
+    // 5. 明細（パーツの種類・名前・単価を、注文した時点の値で写す。kind はパーツの kind のまま。prototype と同じ）
     await tx.orderItem.createMany({
       data: price.lines.map((line) => ({
         orderId,
         lineNo: line.lineNo,
         kind: line.kind,
-        sourcePartId: partIds.get(line.code) ?? null,
+        sourcePartId: line.code,
         nameSnapshot: line.name,
         unitPriceExclTax: line.unitPriceExclTax,
         quantity: line.quantity,
@@ -161,7 +160,7 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
     });
 
     // 6. スナップショット：注文したときのデザインと、表示したアレルゲン（使うパーツごと＋店舗の注記）
-    const usedPartIds = price.lines.map((line) => partIds.get(line.code)).filter((id): id is string => id !== undefined);
+    const usedPartIds = price.lines.map((line) => line.code);
     const allergenRows = await tx.partAllergen.findMany({
       where: { partId: { in: usedPartIds } },
       orderBy: [{ partId: "asc" }, { allergenId: "asc" }],
@@ -173,7 +172,7 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
       parts: price.lines.map((line) => ({
         code: line.code,
         name: line.name,
-        allergens: allergenRows.filter((a) => a.partId === partIds.get(line.code)).map((a) => ({ code: a.allergen.code, name: a.allergen.name, containsType: a.containsType })),
+        allergens: allergenRows.filter((a) => a.partId === line.code).map((a) => ({ code: a.allergen.code, name: a.allergen.name, containsType: a.containsType })),
       })),
     };
     await tx.orderDesignSnapshot.create({

@@ -61,8 +61,8 @@ async function first<T>(sql: string): Promise<T | undefined> {
 async function addOtherStore() {
   await db.exec(`
     INSERT INTO stores (id, slug, name, timezone, updated_at) VALUES ('other-store', 'other', '別の店舗', 'Asia/Tokyo', now());
-    INSERT INTO parts (id, store_id, code, kind, name, unit_price_excl_tax, asset_key, asset_version)
-      VALUES ('other-strawberry', 'other-store', 'strawberry', 'standard', '苺', 150, 'x', '1');
+    INSERT INTO parts (id, store_id, kind, name, unit_price_excl_tax, asset_key, asset_version)
+      VALUES ('other-strawberry', 'other-store', 'standard', '苺', 150, 'x', '1');
   `);
 }
 async function addDesign(id = "design-1") {
@@ -91,14 +91,14 @@ describe("シード", () => {
     expect(counts).toEqual({ stores: 1, weekdays: 7, parts: 3, allergens: 3, links: 6 });
   });
 
-  it("料金計算と同じ仮価格を、呼び名で引ける", async () => {
-    const { rows } = await db.query<{ code: string; price: number }>(
-      `SELECT code, unit_price_excl_tax AS price FROM parts WHERE store_id = 'demo-store' ORDER BY code`,
+  it("料金計算と同じ仮価格を、パーツの ID（＝呼び名。prototype と同じ）で引ける", async () => {
+    const { rows } = await db.query<{ id: string; kind: string; price: number }>(
+      `SELECT id, kind, unit_price_excl_tax AS price FROM parts WHERE store_id = 'demo-store' ORDER BY id`,
     );
     expect(rows).toEqual([
-      { code: "base", price: 2500 },
-      { code: "base-6", price: 3000 },
-      { code: "strawberry", price: 150 },
+      { id: "base", kind: "base", price: 2500 },
+      { id: "base-6", kind: "base", price: 3000 },
+      { id: "strawberry", kind: "standard", price: 150 },
     ]);
   });
 });
@@ -110,7 +110,7 @@ describe("店舗をまたいだ参照", () => {
   });
 
   it("同じ店舗のパーツは置ける", async () => {
-    expect(await rejectionOf(placement("p1", "demo-store", "demo-strawberry", 1))).toBe("");
+    expect(await rejectionOf(placement("p1", "demo-store", "strawberry", 1))).toBe("");
   });
 
   it("別の店舗のパーツは置けない", async () => {
@@ -130,14 +130,15 @@ describe("店舗をまたいだ参照", () => {
 describe("重複", () => {
   it("同じデザインで配置の番号が重なると止まる", async () => {
     await addDesign();
-    await db.exec(placement("p1", "demo-store", "demo-strawberry", 1));
-    expect(await rejectionOf(placement("p2", "demo-store", "demo-strawberry", 1))).toContain("placements_design_id_seq_no_key");
+    await db.exec(placement("p1", "demo-store", "strawberry", 1));
+    expect(await rejectionOf(placement("p2", "demo-store", "strawberry", 1))).toContain("placements_design_id_seq_no_key");
   });
 
-  it("同じ店舗でパーツの呼び名が重なると止まる", async () => {
-    const sql = `INSERT INTO parts (id, store_id, code, kind, name, unit_price_excl_tax, asset_key, asset_version)
-      VALUES ('dup', 'demo-store', 'strawberry', 'standard', '苺', 150, 'x', '1')`;
-    expect(await rejectionOf(sql)).toContain("parts_store_id_code_key");
+  it("パーツの ID（呼び名）は、店舗が違っても重ならない（prototype と同じく商品マスタは1つ）", async () => {
+    await db.exec(`INSERT INTO stores (id, slug, name, timezone, updated_at) VALUES ('other-store', 'other', '別の店舗', 'Asia/Tokyo', now())`);
+    const sql = `INSERT INTO parts (id, store_id, kind, name, unit_price_excl_tax, asset_key, asset_version)
+      VALUES ('strawberry', 'other-store', 'standard', '苺', 150, 'x', '1')`;
+    expect(await rejectionOf(sql)).toContain("parts_pkey");
   });
 
   it("同じ店舗・受取日で受取連番が重なると止まる（連番がまだない注文は重なってよい）", async () => {
@@ -189,8 +190,8 @@ describe("重複", () => {
 describe("削除と孤児データ", () => {
   it("配置に使われているパーツは消せない", async () => {
     await addDesign();
-    await db.exec(placement("p1", "demo-store", "demo-strawberry", 1));
-    expect(await rejectionOf(`DELETE FROM parts WHERE id = 'demo-strawberry'`)).toContain("placements_part_id_store_id_fkey");
+    await db.exec(placement("p1", "demo-store", "strawberry", 1));
+    expect(await rejectionOf(`DELETE FROM parts WHERE id = 'strawberry'`)).toContain("placements_part_id_store_id_fkey");
   });
 
   it("明細がある注文は消せない", async () => {

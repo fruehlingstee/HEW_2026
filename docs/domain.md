@@ -252,8 +252,7 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 | 配置の座標・向きの単位 | メートル（画面の値 × ケーキの半径〔m〕÷ 171。5号は半径 0.075 m）・ラジアン | 画面の値のまま・度（補完案 G-8） |
 | 受取番号の連番を振るとき | 注文を作ったとき | 支払いが確定したとき（#49） |
 | 注文の番号 | 受取番号（`MMDD-NNN`）だけ | 受取番号のほかに `orders.order_number`（`YYYYMMDD-0001`、#48） |
-| 注文明細の `kind` | パーツの `kind` をそのまま写す（`base`・`standard`・`filling` など） | 独自の値（`base`・`topping`・`color`・`plate`・`filling`・`border`・`nappe`） |
-| パーツの ID | 呼び名がそのまま ID（例 `strawberry`） | CUID の ID と、別の列 `parts.code` |
+| 注文明細の並び順 | 商品マスタ（`parts`）に入っている順 | 本体・飾り・色の追加料金・プレート・中のフルーツ・外周デコ・ナッペの順（`priceOrder`） |
 | メールの状態 | `simulated`（送ったことにする） | `pending`・`sent`・`failed` |
 | 返金・Webhook の状態 | 使う値は返金が `succeeded`・`not_refundable`、Webhook が `processed` | 選択肢（enum）がもっと多い（`pending`・`failed`・`received`・`ignored` など） |
 | 「仮確保」という言葉 | 仮確保 | `plan/` の3ファイルに「仮押さえ」。コードは仮確保にそろえた（最初のマイグレーションのコメントは、当て済みなので書き換えない） |
@@ -271,7 +270,6 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 - 列：
   - `stores.min_lead_days`・`stores.max_advance_days`・`stores.order_cutoff_time`（#46）
   - `orders.order_number`（#48）
-  - `parts.code`
   - `placements.store_id`
   - `designs.border_style`・`designs.nappe`
   - `designs.edit_token_hash`（#38。会員の表がまだないので、prototype のゲスト用 Cookie の代わりに使っている）
