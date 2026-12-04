@@ -88,7 +88,7 @@ const counts = async () => ({
 });
 
 describe("注文を作る", () => {
-  it("仮押さえ・注文番号・連絡先・明細・スナップショット・アレルゲンの確認時刻がそろう", async () => {
+  it("仮確保・注文番号・連絡先・明細・スナップショット・アレルゲンの確認時刻がそろう", async () => {
     const designId = await addDesign();
     const created = await createOrder(prisma, input(designId), NOW);
     expect(created).toMatchObject({ orderNumber: "20261201-0001", status: "pending", totalAmount: 4363, replayed: false });

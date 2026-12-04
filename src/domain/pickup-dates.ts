@@ -81,7 +81,7 @@ export type DayCapacityInput = {
   weeklyPoints?: number;
   /** daily_capacity の行。なければ undefined */
   day?: { capacityPoints: number; isClosed: boolean };
-  /** 確定ぶんと、期限内の仮押さえのポイントの合計 */
+  /** 確定ぶんと、期限内の仮確保のポイントの合計 */
   usedPoints: number;
 };
 

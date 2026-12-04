@@ -42,11 +42,11 @@ const statusOf = async (orderId: string) => ({
   logs: (await prisma.orderStatusLog.findMany({ where: { orderId }, orderBy: { createdAt: "asc" }, select: { fromStatus: true, toStatus: true } })).map((l) => `${l.fromStatus ?? "-"}→${l.toStatus}`),
 });
 
-describe("15分の仮押さえ", () => {
-  it("決済待ちの注文と、15分の仮押さえを作る", async () => {
+describe("15分の仮確保", () => {
+  it("決済待ちの注文と、15分の仮確保（active）を作る", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
     expect(reservation).toMatchObject({ status: "pending", replayed: false, expiresAt: minutes(15) });
-    expect(await statusOf(reservation.orderId)).toEqual({ order: "pending", hold: { status: "held", expiresAt: minutes(15) }, logs: ["-→pending"] });
+    expect(await statusOf(reservation.orderId)).toEqual({ order: "pending", hold: { status: "active", expiresAt: minutes(15) }, logs: ["-→pending"] });
     expect(await remainingOn(DATE)).toBe(4);
   });
 
@@ -80,41 +80,48 @@ describe("15分の仮押さえ", () => {
     expect(await prisma.order.count()).toBe(0);
   });
 
-  it("期限切れの仮押さえは、次の予約のときに解放され、注文は期限切れになる", async () => {
+  it("期限切れの仮確保は、次の予約のときに期限切れ（expired）になって空きが戻り、注文も期限切れになる（期限の時刻は残す）", async () => {
     const old = await Promise.all(Array.from({ length: 5 }, () => reservePickup(prisma, input(), NOW)));
     const fresh = await reservePickup(prisma, input(), minutes(16));
     expect(fresh.status).toBe("pending");
-    expect(await statusOf(old[0].orderId)).toMatchObject({ order: "expired", hold: { status: "released", expiresAt: null }, logs: ["-→pending", "pending→expired"] });
+    expect(await statusOf(old[0].orderId)).toEqual({ order: "expired", hold: { status: "expired", expiresAt: minutes(15) }, logs: ["-→pending", "pending→expired"] });
+    expect(await remainingOn(DATE, minutes(16))).toBe(4);
   });
 });
 
 describe("解放", () => {
-  it("お客さまの中断で解放すると、空きが戻り、注文は取り消しになる", async () => {
+  it("お客さまの中断で解放（released）すると、空きが戻り、注文は取り消しになる（期限の時刻は残す）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
-    expect(await releaseReservation(prisma, reservation.orderId, "customer_cancelled", minutes(2))).toEqual({ released: true });
-    expect(await statusOf(reservation.orderId)).toEqual({ order: "cancelled", hold: { status: "released", expiresAt: null }, logs: ["-→pending", "pending→cancelled"] });
+    expect(await releaseReservation(prisma, reservation.orderId, minutes(2))).toEqual({ released: true });
+    expect(await statusOf(reservation.orderId)).toEqual({ order: "cancelled", hold: { status: "released", expiresAt: minutes(15) }, logs: ["-→pending", "pending→cancelled"] });
     expect(await remainingOn(DATE, minutes(2))).toBe(5);
   });
 
   it("2回呼んでも、2回目は何もしない（空きが増えすぎない）", async () => {
     const a = await reservePickup(prisma, input(), NOW);
     await reservePickup(prisma, input(), NOW);
-    await releaseReservation(prisma, a.orderId, "payment_failed", minutes(2));
-    expect(await releaseReservation(prisma, a.orderId, "payment_failed", minutes(3))).toEqual({ released: false });
+    await releaseReservation(prisma, a.orderId, minutes(2));
+    expect(await releaseReservation(prisma, a.orderId, minutes(3))).toEqual({ released: false });
     expect(await remainingOn(DATE, minutes(3))).toBe(4);
     expect((await statusOf(a.orderId)).logs).toEqual(["-→pending", "pending→cancelled"]);
   });
 
+  it("期限が切れたあとの中断は何もしない（期限切れのまま）", async () => {
+    const reservation = await reservePickup(prisma, input(), NOW);
+    expect(await releaseReservation(prisma, reservation.orderId, minutes(16))).toEqual({ released: false });
+    expect(await statusOf(reservation.orderId)).toEqual({ order: "expired", hold: { status: "expired", expiresAt: minutes(15) }, logs: ["-→pending", "pending→expired"] });
+  });
+
   it("ない注文はエラー", async () => {
-    await expect(releaseReservation(prisma, "no-such-order", "expired", NOW)).rejects.toMatchObject({ code: "not_found" });
+    await expect(releaseReservation(prisma, "no-such-order", NOW)).rejects.toMatchObject({ code: "not_found" });
   });
 });
 
 describe("確定（決済の成功）", () => {
-  it("仮押さえを確定に移し、注文を confirmed にする", async () => {
+  it("仮確保を確定（confirmed）に移し、注文を confirmed にする（期限の時刻は残す）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
     expect(await confirmReservation(prisma, reservation.orderId, minutes(5))).toEqual({ confirmed: true, pickupNumber: "1210-001" });
-    expect(await statusOf(reservation.orderId)).toEqual({ order: "confirmed", hold: { status: "confirmed", expiresAt: null }, logs: ["-→pending", "pending→confirmed"] });
+    expect(await statusOf(reservation.orderId)).toEqual({ order: "confirmed", hold: { status: "confirmed", expiresAt: minutes(15) }, logs: ["-→pending", "pending→confirmed"] });
   });
 
   it("2回目の Webhook では何もしない（受取番号は1回目と同じものを返す）", async () => {
@@ -128,28 +135,27 @@ describe("確定（決済の成功）", () => {
     const reservation = await reservePickup(prisma, input(), NOW);
     await confirmReservation(prisma, reservation.orderId, minutes(5));
     expect(await remainingOn(DATE, minutes(60))).toBe(4);
-    expect(await releaseReservation(prisma, reservation.orderId, "expired", minutes(60))).toEqual({ released: false });
+    expect(await releaseReservation(prisma, reservation.orderId, minutes(60))).toEqual({ released: false });
     expect((await statusOf(reservation.orderId)).hold.status).toBe("confirmed");
   });
 
-  it("期限が過ぎてから決済が成功しても、空きがあれば確定し直す", async () => {
+  it("期限切れになった注文は確定しない（order_closed）。期限切れは終わりの状態（prototype と同じ）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
-    expect(await remainingOn(DATE, minutes(20))).toBe(5); // ここで期限切れとして解放される
-    expect(await confirmReservation(prisma, reservation.orderId, minutes(21))).toEqual({ confirmed: true, pickupNumber: "1210-001" });
-    expect(await statusOf(reservation.orderId)).toMatchObject({ order: "confirmed", hold: { status: "confirmed" }, logs: ["-→pending", "pending→expired", "expired→confirmed"] });
-    expect(await remainingOn(DATE, minutes(21))).toBe(4);
+    expect(await remainingOn(DATE, minutes(20))).toBe(5); // ここで期限切れ（expired）になる
+    await expect(confirmReservation(prisma, reservation.orderId, minutes(21))).rejects.toMatchObject({ code: "order_closed" });
+    expect(await statusOf(reservation.orderId)).toEqual({ order: "expired", hold: { status: "expired", expiresAt: minutes(15) }, logs: ["-→pending", "pending→expired"] });
+    expect(await remainingOn(DATE, minutes(21))).toBe(5);
   });
 
-  it("期限が過ぎてから決済が成功し、もう空きがなければ capacity_gone（返金が必要）", async () => {
-    const late = await reservePickup(prisma, input(), NOW);
-    for (let i = 0; i < 5; i++) await reservePickup(prisma, input(), minutes(16)); // late の期限切れのあとに5件埋まる
-    await expect(confirmReservation(prisma, late.orderId, minutes(17))).rejects.toMatchObject({ code: "capacity_gone" });
-    expect((await statusOf(late.orderId)).order).toBe("expired");
+  it("期限の時刻ちょうど（15分）は、もう期限切れとして確定しない", async () => {
+    const reservation = await reservePickup(prisma, input(), NOW);
+    await expect(confirmReservation(prisma, reservation.orderId, minutes(15))).rejects.toMatchObject({ code: "order_closed" });
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: reservation.orderId }, select: { pickupSequence: true } })).toEqual({ pickupSequence: null });
   });
 
   it("お客さまが取り消した注文は確定しない（order_closed）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
-    await releaseReservation(prisma, reservation.orderId, "customer_cancelled", minutes(1));
+    await releaseReservation(prisma, reservation.orderId, minutes(1));
     await expect(confirmReservation(prisma, reservation.orderId, minutes(2))).rejects.toMatchObject({ code: "order_closed" });
   });
 });
@@ -179,7 +185,7 @@ describe("受取番号（#49）", () => {
   it("確定していない注文（決済待ち・取り消し）には振らない", async () => {
     const pending = await reservePickup(prisma, input(), NOW);
     const cancelled = await reservePickup(prisma, input(), NOW);
-    await releaseReservation(prisma, cancelled.orderId, "customer_cancelled", minutes(1));
+    await releaseReservation(prisma, cancelled.orderId, minutes(1));
     expect([await sequenceOf(pending.orderId), await sequenceOf(cancelled.orderId)]).toEqual([null, null]);
   });
 

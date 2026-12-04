@@ -186,7 +186,7 @@ model DesignFilling {
 
 /// 注文の状態。pending から confirmed・expired・cancelled・rejected に分かれ、confirmed → in_production → ready → completed と進む
 enum OrderStatus {
-  pending // 仮押さえ中・決済待ち
+  pending // 仮確保中・決済待ち
   confirmed // Webhook で決済の成功を確かめた
   in_production // 店舗が製造を始めた
   ready // 受け取れる
@@ -334,13 +334,14 @@ model OrderAccessToken {
   @@map("order_access_tokens")
 }
 
-// ===== #32 日別の枠・15分の仮押さえ =====
+// ===== #32 日別の枠・15分の仮確保 =====
 // 5号1台＝1ポイント、1日の上限は初期5ポイント。受取日は日本時間の日付、日時は UTC で持つ
 
-/// 仮押さえの状態。held＝仮押さえ中（15分）、confirmed＝決済が確定して枠を使った、released＝期限切れ・取り消しで枠を返した
+/// 枠の状態（prototype と同じ4つ）。active＝仮確保中（15分）、confirmed＝決済が確定して枠を使った、expired＝15分のうちに支払いがなく仮確保が切れた、released＝キャンセル・却下で枠を空けた
 enum CapacityHoldStatus {
-  held
+  active
   confirmed
+  expired
   released
 
   @@map("capacity_hold_status")
@@ -375,7 +376,7 @@ model DailyCapacity {
   @@map("daily_capacity")
 }
 
-/// 枠の仮押さえと確定。1つの注文に1行だけなので、同じ注文で二重に枠を使えない
+/// 枠の仮確保と確定。1つの注文に1行だけなので、同じ注文で二重に枠を使えない
 model CapacityHold {
   id         String             @id @default(cuid())
   orderId    String             @unique @map("order_id")
@@ -383,16 +384,16 @@ model CapacityHold {
   pickupDate DateTime           @map("pickup_date") @db.Date
   /// 使うポイント（5号は1）
   points     Int
-  status     CapacityHoldStatus @default(held)
-  /// 仮押さえの期限（作ってから15分）。確定・解放したら NULL
+  status     CapacityHoldStatus @default(active)
+  /// 仮確保の期限（作ってから15分）。確定・期限切れ・解放のあとも残す（prototype と同じ）。CHECK 制約で、仮確保中（active）は必ずある
   expiresAt  DateTime?          @map("expires_at") @db.Timestamptz(3)
 
   order Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
   day   DailyCapacity @relation(fields: [storeId, pickupDate], references: [storeId, pickupDate], onDelete: Restrict)
 
-  // 空きの計算（その日の held と confirmed の合計）に使う
+  // 空きの計算（その日の active と confirmed の合計）に使う
   @@index([storeId, pickupDate, status])
-  // 期限切れの仮押さえを探すのに使う
+  // 期限切れの仮確保を探すのに使う
   @@index([status, expiresAt])
   @@map("capacity_holds")
 }

@@ -1,5 +1,5 @@
 // ゲストの注文を作る（Issue #48）。1つのトランザクションで、
-// 受取日の仮押さえ（#47）→ 注文番号 → 連絡先 → 明細 → スナップショット（デザインと表示したアレルゲン）→ 照会トークン（#49）を保存する。
+// 受取日の仮確保（#47）→ 注文番号 → 連絡先 → 明細 → スナップショット（デザインと表示したアレルゲン）→ 照会トークン（#49）を保存する。
 // 金額は、ブラウザーから来た値を使わず、DB のデザインと店舗の単価からサーバーで計算する。
 // デザインはロックしない（統合DB案v4）。注文の中身はスナップショットと明細で固定するので、あとでデザインやマスタを変えても注文は変わらない。
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
@@ -44,7 +44,7 @@ export type CreatedOrder = {
   orderId: string;
   orderNumber: string;
   status: string;
-  /** 仮押さえの期限（決済はこれまでに） */
+  /** 仮確保の期限（決済はこれまでに） */
   expiresAt: Date | null;
   totalAmount: number;
   /** 同じキーの注文がすでにあり、それを返したとき true */
@@ -110,7 +110,7 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
       throw error;
     }
 
-    // 3. 受取日の枠を仮押さえし、決済待ちの注文を作る（注文番号もここで振る）
+    // 3. 受取日の枠を仮確保し、決済待ちの注文を作る（注文番号もここで振る）
     const reservation = await reserveInTransaction(
       tx,
       {

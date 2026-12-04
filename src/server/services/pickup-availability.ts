@@ -12,7 +12,7 @@ export type PickupDay = {
   weekday: number;
   /** その日の上限ポイント（店休日は0） */
   max: number;
-  /** 確定ぶんと、期限内の仮押さえのポイントの合計 */
+  /** 確定ぶんと、期限内の仮確保のポイントの合計 */
   used: number;
   /** 残りのポイント */
   remaining: number;
@@ -30,8 +30,8 @@ const fromDbDate = (value: Date) => value.toISOString().slice(0, 10);
 
 /**
  * 店舗の受取日の候補（最短日〜受付の上限日）と、各日の残り製造枠を返す。
- * 期限切れの仮押さえは、空きを塞がないように、同じトランザクションの中で解放（released）し、
- * その注文が決済待ちなら期限切れ（expired）にする（#47 の expireStaleReservations）。
+ * 期限が切れた仮確保は、空きを塞がないように、同じトランザクションの中で期限切れ（expired）にし、
+ * その注文が決済待ちなら期限切れ（expired）にする（#47 の expireStaleReservations。prototype の expireOrders と同じ）。
  */
 export async function getPickupAvailability(db: PrismaClient, storeId: string, now: Date = new Date()): Promise<PickupAvailability> {
   return db.$transaction(async (tx) => {
@@ -45,14 +45,14 @@ export async function getPickupAvailability(db: PrismaClient, storeId: string, n
     const { first, last } = pickupWindow(now, rules);
     const range = { gte: toDbDate(first), lte: toDbDate(last) };
 
-    // 期限切れの仮押さえを解放し、決済待ちの注文を期限切れにする
+    // 期限が切れた仮確保と、その決済待ちの注文を期限切れにする
     await expireStaleReservations(tx, storeId, now);
 
     const weekly = await tx.storeWeeklyCapacity.findMany({ where: { storeId }, select: { weekday: true, capacityPoints: true } });
     const days = await tx.dailyCapacity.findMany({ where: { storeId, pickupDate: range }, select: { pickupDate: true, capacityPoints: true, isClosed: true } });
     const usage = await tx.capacityHold.groupBy({
       by: ["pickupDate"],
-      where: { storeId, pickupDate: range, OR: [{ status: "confirmed" }, { status: "held", expiresAt: { gt: now } }] },
+      where: { storeId, pickupDate: range, OR: [{ status: "confirmed" }, { status: "active", expiresAt: { gt: now } }] },
       _sum: { points: true },
     });
 
