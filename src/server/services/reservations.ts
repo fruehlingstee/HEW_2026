@@ -1,4 +1,6 @@
-// 予約枠の15分の仮押さえ・解放・確定（Issue #47）。確定のときに受取番号を振る（#49）。
+// 予約枠の15分の仮確保・期限切れ・解放・確定（Issue #47）。確定のときに受取番号を振る（#49）。
+// 枠の状態は prototype と同じ4つ：active（仮確保中）→ confirmed（確定）／expired（15分切れ）／released（キャンセル）。
+// 期限切れ（expired）は終わり。あとから支払いが来ても確定しない（prototype の settlePayment と同じ）。
 // #32 の流れのとおり、その日の daily_capacity の行を SELECT … FOR UPDATE でロックし、同じ日の処理を1件ずつにする。
 // どの問い合わせも store_id で絞る。日付は日本時間の "YYYY-MM-DD"。
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
@@ -6,7 +8,7 @@ import { formatOrderNumber, orderNumberDate, orderNumberSequence } from "../../d
 import { isPickupDate, parsePickupRules, weekdayOf } from "../../domain/pickup-dates";
 import { formatPickupNumber } from "../../domain/pickup-number";
 
-/** 仮押さえの長さ（分） */
+/** 仮確保の長さ（分） */
 export const HOLD_MINUTES = 15;
 
 type Tx = Prisma.TransactionClient;
@@ -17,7 +19,7 @@ type Tx = Prisma.TransactionClient;
  */
 export const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
 
-export type ReservationErrorCode = "store_closed" | "date_unavailable" | "sold_out" | "not_found" | "order_closed" | "capacity_gone";
+export type ReservationErrorCode = "store_closed" | "date_unavailable" | "sold_out" | "not_found" | "order_closed";
 
 /** 予約できなかった理由。画面にはそのまま message を出せる */
 export class ReservationError extends Error {
@@ -49,15 +51,13 @@ export type Reservation = {
   /** 注文番号（例 20261201-0042） */
   orderNumber: string;
   holdId: string;
-  /** 仮押さえの期限。確定・解放済みなら null */
+  /** 仮確保の期限（作ってから15分）。確定・期限切れ・解放のあとも同じ値（prototype と同じく残す） */
   expiresAt: Date | null;
   /** 注文の状態（新しく作ったときは pending） */
   status: string;
   /** 同じキーの注文がすでにあり、それを返したとき true */
   replayed: boolean;
 };
-
-export type ReleaseReason = "expired" | "payment_failed" | "customer_cancelled";
 
 // DB の date 型は、JavaScript では UTC の0時の Date になる
 const toDbDate = (date: string) => new Date(`${date}T00:00:00Z`);
@@ -77,35 +77,38 @@ async function lockDay(tx: Tx, storeId: string, date: string) {
   return rows[0];
 }
 
-/** その日に使っているポイント（確定ぶんと、期限内の仮押さえ） */
+/** その日に使っているポイント（確定ぶんと、期限内の仮確保。prototype の capacity と同じ数え方） */
 async function usedPoints(tx: Tx, storeId: string, date: string, now: Date) {
   const result = await tx.capacityHold.aggregate({
-    where: { storeId, pickupDate: toDbDate(date), OR: [{ status: "confirmed" }, { status: "held", expiresAt: { gt: now } }] },
+    where: { storeId, pickupDate: toDbDate(date), OR: [{ status: "confirmed" }, { status: "active", expiresAt: { gt: now } }] },
     _sum: { points: true },
   });
   return result._sum.points ?? 0;
 }
 
 /**
- * 期限切れの仮押さえを解放し、その注文が決済待ち（pending）なら期限切れ（expired）にして記録を残す。
- * 空きの取得（#46）と仮押さえの前に呼ぶ。解放した件数を返す。
+ * 期限が切れた仮確保を期限切れ（expired）にする（prototype の expireOrders と同じ）。期限の日時は残す。
+ * その注文が決済待ち（pending）なら期限切れ（expired）にして記録を残し、支払い待ちの決済は取り消す（cancelled）。
+ * 空きの取得（#46）・仮確保・取り消しの前に呼ぶ（確定は呼ばずに、期限内かどうかだけを見る）。期限切れにした件数を返す。
  */
 export async function expireStaleReservations(tx: Tx, storeId: string, now: Date): Promise<number> {
-  const stale = await tx.capacityHold.findMany({ where: { storeId, status: "held", expiresAt: { lte: now } }, select: { id: true, orderId: true } });
+  const stale = await tx.capacityHold.findMany({ where: { storeId, status: "active", expiresAt: { lte: now } }, select: { id: true, orderId: true } });
   if (stale.length === 0) return 0;
-  await tx.capacityHold.updateMany({ where: { id: { in: stale.map((h) => h.id) }, status: "held" }, data: { status: "released", expiresAt: null } });
-  const pending = await tx.order.findMany({ where: { id: { in: stale.map((h) => h.orderId) }, status: "pending" }, select: { id: true } });
+  const orderIds = stale.map((h) => h.orderId);
+  await tx.capacityHold.updateMany({ where: { id: { in: stale.map((h) => h.id) }, status: "active" }, data: { status: "expired" } });
+  const pending = await tx.order.findMany({ where: { id: { in: orderIds }, status: "pending" }, select: { id: true } });
   if (pending.length > 0) {
     await tx.order.updateMany({ where: { id: { in: pending.map((o) => o.id) }, status: "pending" }, data: { status: "expired" } });
     await tx.orderStatusLog.createMany({
-      data: pending.map((o) => ({ orderId: o.id, fromStatus: "pending" as const, toStatus: "expired" as const, actorType: "system", reason: `仮押さえの期限（${HOLD_MINUTES}分）切れ`, createdAt: now })),
+      data: pending.map((o) => ({ orderId: o.id, fromStatus: "pending" as const, toStatus: "expired" as const, actorType: "system", reason: `仮確保の期限（${HOLD_MINUTES}分）切れ`, createdAt: now })),
     });
   }
+  await tx.payment.updateMany({ where: { orderId: { in: orderIds }, status: "pending" }, data: { status: "cancelled" } });
   return stale.length;
 }
 
 /**
- * 受取日の枠を15分だけ仮押さえし、決済待ち（pending）の注文を作る。
+ * 受取日の枠を15分だけ仮確保し、決済待ち（pending）の注文を作る。
  * 残りが足りなければ注文を作らない。同じキーの注文がすでにあれば、新しく作らずにそれを返す。
  */
 export async function reservePickup(db: PrismaClient, input: ReserveInput, now: Date = new Date()): Promise<Reservation> {
@@ -123,7 +126,7 @@ export async function reservePickup(db: PrismaClient, input: ReserveInput, now: 
 
 /**
  * reservePickup の中身。呼び出し側のトランザクションの中で使う
- * （#48 の注文の作成は、仮押さえ・連絡先・明細・スナップショットを1つのトランザクションで行う）。注文番号もここで振る。
+ * （#48 の注文の作成は、仮確保・連絡先・明細・スナップショットを1つのトランザクションで行う）。注文番号もここで振る。
  */
 export async function reserveInTransaction(tx: Tx, input: ReserveInput, now: Date): Promise<Reservation> {
   const { storeId, pickupDate, points } = input;
@@ -162,7 +165,7 @@ export async function reserveInTransaction(tx: Tx, input: ReserveInput, now: Dat
     },
   });
   const hold = await tx.capacityHold.create({ data: { orderId: order.id, storeId, pickupDate: toDbDate(pickupDate), points, expiresAt } });
-  await tx.orderStatusLog.create({ data: { orderId: order.id, fromStatus: null, toStatus: "pending", actorType: "customer", reason: "受取日の枠を仮押さえ", createdAt: now } });
+  await tx.orderStatusLog.create({ data: { orderId: order.id, fromStatus: null, toStatus: "pending", actorType: "customer", reason: "受取日の枠を仮確保", createdAt: now } });
   return { orderId: order.id, orderNumber, holdId: hold.id, expiresAt, status: "pending", replayed: false };
 }
 
@@ -190,7 +193,7 @@ async function findReservation(db: Tx | PrismaClient, idempotencyKey: string): P
   return { orderId: order.id, orderNumber: order.orderNumber, holdId: order.capacityHold.id, expiresAt: order.capacityHold.expiresAt, status: order.status, replayed: true };
 }
 
-/** 仮押さえの持ち主と日付を調べ、その日の行をロックしてから、今の状態を読み直す */
+/** 仮確保の持ち主と日付を調べ、その日の行をロックしてから、今の状態を読み直す */
 async function lockHold(tx: Tx, orderId: string) {
   const found = await tx.capacityHold.findUnique({ where: { orderId }, select: { storeId: true, pickupDate: true } });
   if (!found) throw new ReservationError("not_found", "予約が見つかりません。");
@@ -219,29 +222,29 @@ export type Confirmation = {
 };
 
 /**
- * 仮押さえを解放する（期限切れ・決済失敗・利用者の中断）。決済待ちの注文は expired か cancelled にする。
- * すでに解放・確定済みなら何もしない（2回呼んでも空きが増えすぎない）。
+ * 決済待ちの注文をお客さまが取り消し、仮確保を解放する（prototype の transitionOrder の pending → cancelled）。
+ * 枠は released、注文は cancelled にし、支払い待ち・失敗の決済は取り消す（cancelled）。期限の日時は残す。
+ * 仮確保中（active）でなければ何もしない（2回呼んでも空きが増えすぎない）。期限が切れていれば、先に期限切れにする（取り消さない）。
+ * 決済の失敗では解放しない（prototype と同じく、15分のうちならもう一度支払える）。
  */
-export async function releaseReservation(db: PrismaClient, orderId: string, reason: ReleaseReason, now: Date = new Date()): Promise<{ released: boolean }> {
+export async function releaseReservation(db: PrismaClient, orderId: string, now: Date = new Date()): Promise<{ released: boolean }> {
   return db.$transaction(async (tx) => {
-    const { hold, order } = await lockHold(tx, orderId);
-    if (hold.status !== "held") return { released: false };
-    await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "released", expiresAt: null } });
-    if (order.status === "pending") {
-      const toStatus = reason === "expired" ? "expired" : "cancelled";
-      const why = { expired: `仮押さえの期限（${HOLD_MINUTES}分）切れ`, payment_failed: "決済の失敗", customer_cancelled: "お客さまの中断" }[reason];
-      await tx.order.update({ where: { id: orderId }, data: { status: toStatus } });
-      await tx.orderStatusLog.create({
-        data: { orderId, fromStatus: "pending", toStatus, actorType: reason === "customer_cancelled" ? "customer" : "system", reason: why, createdAt: now },
-      });
-    }
+    const { storeId } = await lockHold(tx, orderId);
+    await expireStaleReservations(tx, storeId, now);
+    const hold = await tx.capacityHold.findUniqueOrThrow({ where: { orderId }, select: { id: true, status: true } });
+    const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+    if (hold.status !== "active" || order.status !== "pending") return { released: false };
+    await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "released" } });
+    await tx.order.update({ where: { id: orderId }, data: { status: "cancelled" } });
+    await tx.orderStatusLog.create({ data: { orderId, fromStatus: "pending", toStatus: "cancelled", actorType: "customer", reason: "お客さまの中断", createdAt: now } });
+    await tx.payment.updateMany({ where: { orderId, status: { in: ["pending", "failed"] } }, data: { status: "cancelled" } });
     return { released: true };
   }, TX_OPTIONS);
 }
 
 /**
- * 決済の成功で、仮押さえを確定に移し、注文を confirmed にして、受取番号を振る（#49）。2回目では何もしない。
- * 期限が過ぎたあとに決済が成功したときは、空きがあれば確定し直し、なければ capacity_gone（返金が必要）にする。
+ * 決済の成功で、仮確保を確定に移し、注文を confirmed にして、受取番号を振る（#49）。2回目では何もしない。
+ * 確定できるのは、決済待ち（pending）で、仮確保（active）が期限内の注文だけ。期限切れ・取り消し済みは order_closed（prototype と同じく、期限切れは終わり）。
  */
 export async function confirmReservation(db: PrismaClient, orderId: string, now: Date = new Date()): Promise<Confirmation> {
   return db.$transaction((tx) => confirmInTransaction(tx, orderId, now), TX_OPTIONS);
@@ -252,24 +255,15 @@ export async function confirmReservation(db: PrismaClient, orderId: string, now:
  * （#50 の模擬決済は、決済の記録と確定を1つのトランザクションで行う。確定できなければ、決済の記録ごと取り消す）。
  */
 export async function confirmInTransaction(tx: Tx, orderId: string, now: Date): Promise<Confirmation> {
-  const { storeId, date, day, hold, order } = await lockHold(tx, orderId);
+  const { storeId, date, hold, order } = await lockHold(tx, orderId);
   if (hold.status === "confirmed") {
     return { confirmed: false, pickupNumber: order.pickupSequence === null ? null : formatPickupNumber(date, order.pickupSequence) };
   }
-  if (order.status !== "pending" && order.status !== "expired") {
-    throw new ReservationError("order_closed", "この注文は取り消し済みです。返金が必要です。");
-  }
-  const expired = hold.status === "released" || (hold.expiresAt !== null && hold.expiresAt <= now);
-  if (expired) {
-    // この仮押さえは期限切れなので、使用の合計に入っていない。入れても上限を超えないかを確かめる
-    const remaining = day.is_closed ? 0 : day.capacity_points - (await usedPoints(tx, storeId, date, now));
-    if (remaining < hold.points) throw new ReservationError("capacity_gone", "決済のあいだに受付枠がなくなりました。返金が必要です。");
-  }
+  const holding = hold.status === "active" && hold.expiresAt !== null && hold.expiresAt > now;
+  if (order.status !== "pending" || !holding) throw new ReservationError("order_closed", "支払い待ちの注文だけを操作できます。");
   const pickupSequence = await nextPickupSequence(tx, storeId, date);
-  await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "confirmed", expiresAt: null } });
+  await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "confirmed" } });
   await tx.order.update({ where: { id: orderId }, data: { status: "confirmed", pickupSequence } });
-  await tx.orderStatusLog.create({
-    data: { orderId, fromStatus: order.status, toStatus: "confirmed", actorType: "system", reason: expired ? "期限切れのあとの決済成功（枠を取り直した）" : "模擬決済の成功", createdAt: now },
-  });
+  await tx.orderStatusLog.create({ data: { orderId, fromStatus: "pending", toStatus: "confirmed", actorType: "system", reason: "模擬決済の成功", createdAt: now } });
   return { confirmed: true, pickupNumber: formatPickupNumber(date, pickupSequence) };
 }

@@ -30,11 +30,11 @@ const dbDate = (date: string) => new Date(`${date}T00:00:00Z`);
 
 let serial = 0;
 /**
- * 注文と枠の仮押さえ・確定を1つ作る（金額は5号ケーキの 2,500円＋税200円）。
- * 仮押さえは、その日の daily_capacity の行を参照する（#32 の外部キー）。本物の流れ（#47）と同じく、
+ * 注文と枠の仮確保・確定を1つ作る（金額は5号ケーキの 2,500円＋税200円）。
+ * 仮確保は、その日の daily_capacity の行を参照する（#32 の外部キー）。本物の流れ（#47）と同じく、
  * 行がなければ曜日の既定の値で先に作る。すでにある行（店休日など）は変えない。
  */
-async function addHold(storeId: string, date: string, points: number, status: "held" | "confirmed", expiresAt: Date | null) {
+async function addHold(storeId: string, date: string, points: number, status: "active" | "confirmed", expiresAt: Date | null) {
   const weekly = await prisma.storeWeeklyCapacity.findUnique({ where: { storeId_weekday: { storeId, weekday: dbDate(date).getUTCDay() } } });
   await prisma.dailyCapacity.upsert({
     where: { storeId_pickupDate: { storeId, pickupDate: dbDate(date) } },
@@ -78,18 +78,18 @@ describe("受取日の候補", () => {
 });
 
 describe("残りの製造枠", () => {
-  it("確定ぶんと、期限内の仮押さえを引く", async () => {
+  it("確定ぶんと、期限内の仮確保を引く", async () => {
     await addHold("demo-store", "2026-12-10", 2, "confirmed", null);
-    await addHold("demo-store", "2026-12-10", 1, "held", new Date(NOW.getTime() + 10 * 60 * 1000));
+    await addHold("demo-store", "2026-12-10", 1, "active", new Date(NOW.getTime() + 10 * 60 * 1000));
     const day = dayOf(await getPickupAvailability(prisma, "demo-store", NOW), "2026-12-10");
     expect(day).toMatchObject({ max: 5, used: 3, remaining: 2, level: "few", selectable: true });
   });
 
-  it("期限切れの仮押さえは同じ処理で解放し、空きを塞がない", async () => {
-    const hold = await addHold("demo-store", "2026-12-10", 1, "held", new Date(NOW.getTime() - 60 * 1000));
+  it("期限切れの仮確保は同じ処理で期限切れ（expired）にし、空きを塞がない（期限の時刻は残す）", async () => {
+    const hold = await addHold("demo-store", "2026-12-10", 1, "active", new Date(NOW.getTime() - 60 * 1000));
     const day = dayOf(await getPickupAvailability(prisma, "demo-store", NOW), "2026-12-10");
     expect(day).toMatchObject({ used: 0, remaining: 5 });
-    expect(await prisma.capacityHold.findUnique({ where: { id: hold.id }, select: { status: true, expiresAt: true } })).toEqual({ status: "released", expiresAt: null });
+    expect(await prisma.capacityHold.findUnique({ where: { id: hold.id }, select: { status: true, expiresAt: true } })).toEqual({ status: "expired", expiresAt: new Date(NOW.getTime() - 60 * 1000) });
     // 決済待ちだった注文は期限切れになり、記録が残る（#47）
     expect(await prisma.order.findUnique({ where: { id: hold.orderId }, select: { status: true } })).toEqual({ status: "expired" });
     expect(await prisma.orderStatusLog.findMany({ where: { orderId: hold.orderId }, select: { fromStatus: true, toStatus: true, actorType: true } })).toEqual([
@@ -113,7 +113,7 @@ describe("残りの製造枠", () => {
     expect(dayOf(result, "2026-12-05")).toMatchObject({ weekday: 6, max: 2 }); // 土曜の既定
   });
 
-  it("別の店舗の枠・仮押さえ・店休日は数えない", async () => {
+  it("別の店舗の枠・仮確保・店休日は数えない", async () => {
     await prisma.store.create({ data: { id: "other-store", slug: "other", name: "別の店舗", timezone: "Asia/Tokyo" } });
     await prisma.dailyCapacity.create({ data: { storeId: "other-store", pickupDate: dbDate("2026-12-10"), capacityPoints: 5, isClosed: true } });
     await addHold("other-store", "2026-12-10", 3, "confirmed", null);

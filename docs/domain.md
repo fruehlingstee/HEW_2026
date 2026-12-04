@@ -241,7 +241,7 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 
 ## 6. 今のリポジトリとの違い
 
-2026-12-03 に、prototype と今のリポジトリ（`prisma/schema.prisma`・`src/`・`plan/`）を見比べて見つけた違い。**どれも prototype に合わせる。** コードを直すのは #27 の範囲外なので、別の Issue で行う。
+2026-12-03 に、prototype と今のリポジトリ（`prisma/schema.prisma`・`src/`・`plan/`）を見比べて見つけた違い。**どれも prototype に合わせる。** コードを直すのは #27 の範囲外なので、別の Issue で行う。直したものは、この表から外す。
 
 ### 動き・値が違うもの
 
@@ -249,15 +249,14 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 |---|---|---|
 | ID の形 | UUID v4 | CUID（`@default(cuid())`、`plan/status.md` も CUID） |
 | 中のフルーツ・外周デコ・ナッペの持ち方 | 配置（`placements`）の行。パーツの `kind` が `filling`・`border_band`・`nappe` | 別の表 `design_fillings`、`designs.border_style`・`designs.nappe` の列 |
-| 枠の状態 | `active`・`confirmed`・`expired`・`released` | `held`・`confirmed`・`released`。期限が切れると `released` にする |
+| 配置の座標・向きの単位 | メートル（画面の値 × ケーキの半径〔m〕÷ 171。5号は半径 0.075 m）・ラジアン | 画面の値のまま・度（補完案 G-8） |
 | 受取番号の連番を振るとき | 注文を作ったとき | 支払いが確定したとき（#49） |
 | 注文の番号 | 受取番号（`MMDD-NNN`）だけ | 受取番号のほかに `orders.order_number`（`YYYYMMDD-0001`、#48） |
-| 期限切れのあとの支払い | `expired` は終わり。支払えない | `confirmInTransaction` は `expired` → `confirmed` を通す（#47。今の模擬決済からは通らない） |
 | 注文明細の `kind` | パーツの `kind` をそのまま写す（`base`・`standard`・`filling` など） | 独自の値（`base`・`topping`・`color`・`plate`・`filling`・`border`・`nappe`） |
 | パーツの ID | 呼び名がそのまま ID（例 `strawberry`） | CUID の ID と、別の列 `parts.code` |
 | メールの状態 | `simulated`（送ったことにする） | `pending`・`sent`・`failed` |
 | 返金・Webhook の状態 | 使う値は返金が `succeeded`・`not_refundable`、Webhook が `processed` | 選択肢（enum）がもっと多い（`pending`・`failed`・`received`・`ignored` など） |
-| 「仮確保」という言葉 | 仮確保 | コードのコメント・文に「仮押さえ」（18ファイル） |
+| 「仮確保」という言葉 | 仮確保 | `plan/` の3ファイルに「仮押さえ」。コードは仮確保にそろえた（最初のマイグレーションのコメントは、当て済みなので書き換えない） |
 | 古い状態の図 | `pending` から行けるのは `confirmed`・`expired`・`cancelled` | `plan/issue-reference/06-business-logic.md` では `pending` から `rejected` にも行ける |
 
 ### prototype にあって、今のリポジトリにないもの

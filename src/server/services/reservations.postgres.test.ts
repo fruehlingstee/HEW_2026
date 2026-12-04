@@ -65,7 +65,7 @@ const reservation = (storeId: string, date: string, i: number) => ({
 });
 
 describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
-  it("10本の接続から同時に仮押さえしても、5ポイントを超えない", () =>
+  it("10本の接続から同時に仮確保しても、5ポイントを超えない", () =>
     withTestStore(async (prisma, storeId, date) => {
       const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => reservePickup(prisma, reservation(storeId, date, i))));
       const reasons = results.filter((r) => r.status === "rejected").map((r) => (r as PromiseRejectedResult).reason?.code ?? String((r as PromiseRejectedResult).reason));

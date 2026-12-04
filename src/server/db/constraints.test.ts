@@ -246,7 +246,11 @@ describe("CHECK 制約", () => {
   it("正しい値は通る", async () => {
     expect(await rejectionOf(design("cake_size", "6"))).toBe("");
     expect(await rejectionOf(item(150, 2, 300))).toBe("");
-    expect(await rejectionOf(hold("held", "now() + interval '15 minutes'"))).toBe("");
+    expect(await rejectionOf(hold("active", "now() + interval '15 minutes'"))).toBe("");
+    // 確定・期限切れ・解放のあとも、期限の時刻は残してよい（prototype と同じ）
+    for (const status of ["confirmed", "expired", "released"]) {
+      expect(await rejectionOf(`DELETE FROM capacity_holds; ${hold(status, "now()")}`)).toBe("");
+    }
     expect(await rejectionOf(refund(0, 0, "not_refundable"))).toBe("");
     expect(await rejectionOf(token(HASH))).toBe("");
     expect(await rejectionOf(`INSERT INTO designs (id, store_id, sponge_color, cream_color, edit_token_hash, updated_at) VALUES ('d2', 'demo-store', '#E8C795', '#FFFFFF', '${HASH}', now())`)).toBe("");
@@ -267,8 +271,7 @@ describe("CHECK 制約", () => {
     { label: "明細の小計が 単価×数量 と合わない", sql: item(150, 2, 250), constraint: "order_items_line_total_check" },
     { label: "数量0の明細", sql: item(150, 0, 0), constraint: "order_items_amounts_check" },
     { label: "曜日 7", sql: `INSERT INTO store_weekly_capacity (store_id, weekday, capacity_points) VALUES ('demo-store', 7, 5)`, constraint: "store_weekly_capacity_weekday_check" },
-    { label: "期限のない仮押さえ", sql: hold("held", "NULL"), constraint: "capacity_holds_expires_check" },
-    { label: "確定したのに期限が残っている", sql: hold("confirmed", "now()"), constraint: "capacity_holds_expires_check" },
+    { label: "期限のない仮確保", sql: hold("active", "NULL"), constraint: "capacity_holds_expires_check" },
     { label: "返金不可なのに金額がある", sql: refund(0, 100, "not_refundable"), constraint: "refunds_not_refundable_check" },
     { label: "返金率 150%", sql: refund(15000, 100, "pending"), constraint: "refunds_amount_check" },
     { label: "生のトークン（base64url 43文字）を保存する", sql: token("q5W0dA3bJr9xYk2LmN8pQs7TuVw1XyZ4aBcDeFgHiJk"), constraint: "order_access_tokens_token_hash_check" },

@@ -37,7 +37,7 @@ function input(overrides: Partial<ReserveInput> = {}): ReserveInput {
   return { storeId: "demo-store", pickupDate: DATE, points: 1, idempotencyKey: `key-${serial}`, subtotalExclTax: 2500, taxRateBps: 800, taxAmount: 200, totalAmount: 2700, ...overrides };
 }
 
-/** 決済待ちの注文を作る（15分の仮押さえつき） */
+/** 決済待ちの注文を作る（15分の仮確保つき） */
 const newOrder = async () => (await reservePickup(prisma, input(), NOW)).orderId;
 
 const paymentOf = (orderId: string) => prisma.payment.findUnique({ where: { idempotencyKey: paymentIdempotencyKey(orderId) } });
@@ -52,7 +52,7 @@ const webhookTypes = async (orderId: string) =>
 const remainingOn = async (date: string, now: Date) => (await getPickupAvailability(prisma, "demo-store", now)).days.find((d) => d.date === date)?.remaining;
 
 describe("模擬決済（購入確定）", () => {
-  it("成功で、注文と仮押さえが confirmed になり、受取番号が振られ、決済と模擬 Webhook が記録される", async () => {
+  it("成功で、注文と仮確保が confirmed になり、受取番号が振られ、決済と模擬 Webhook が記録される", async () => {
     const orderId = await newOrder();
     const result = await settlePayment(prisma, orderId, true, minutes(2));
     expect(result).toMatchObject({ status: "succeeded", pickupNumber: "1210-001" });
@@ -87,10 +87,10 @@ describe("模擬決済（購入確定）", () => {
     expect(await prisma.orderStatusLog.count({ where: { orderId, toStatus: "confirmed" } })).toBe(1);
   });
 
-  it("失敗では、注文は決済待ちのまま・枠も押さえたまま。そのあとの成功で確定する（決済の行は1つ）", async () => {
+  it("失敗では、注文は決済待ちのまま・枠も仮確保のまま。そのあとの成功で確定する（決済の行は1つ）", async () => {
     const orderId = await newOrder();
     expect(await settlePayment(prisma, orderId, false, minutes(2))).toMatchObject({ status: "failed", pickupNumber: null });
-    expect(await stateOf(orderId)).toEqual({ order: "pending", hold: "held", payment: "failed", logs: ["-→pending"] });
+    expect(await stateOf(orderId)).toEqual({ order: "pending", hold: "active", payment: "failed", logs: ["-→pending"] });
     expect(await remainingOn(DATE, minutes(2))).toBe(4);
     expect((await paymentOf(orderId))?.paidAt).toBeNull();
 
@@ -100,11 +100,11 @@ describe("模擬決済（購入確定）", () => {
     expect(await webhookTypes(orderId)).toEqual(["payment.failed", "payment.succeeded"]);
   });
 
-  it("失敗のあと誰も払わなければ、15分の期限で枠が解放され、そのあとは支払えない（最終的に解放）", async () => {
+  it("失敗のあと誰も払わなければ、15分の期限で仮確保が期限切れ（expired）になって枠が空き、そのあとは支払えない", async () => {
     const orderId = await newOrder();
     await settlePayment(prisma, orderId, false, minutes(2));
-    expect(await remainingOn(DATE, minutes(16))).toBe(5); // ここで期限切れとして解放される
-    expect(await stateOf(orderId)).toEqual({ order: "expired", hold: "released", payment: "failed", logs: ["-→pending", "pending→expired"] });
+    expect(await remainingOn(DATE, minutes(16))).toBe(5); // ここで期限切れ（expired）になる
+    expect(await stateOf(orderId)).toEqual({ order: "expired", hold: "expired", payment: "failed", logs: ["-→pending", "pending→expired"] });
     await expect(settlePayment(prisma, orderId, true, minutes(16))).rejects.toMatchObject({ code: "not_payable" });
     expect((await paymentOf(orderId))?.status).toBe("failed");
   });
@@ -116,7 +116,7 @@ describe("模擬決済（購入確定）", () => {
     expect(await stateOf(orderId)).toMatchObject({ order: "confirmed", hold: "confirmed", payment: "succeeded" });
   });
 
-  it("仮押さえの期限（15分）を過ぎた注文は、成功にしない（決済の記録も残さない）", async () => {
+  it("仮確保の期限（15分）を過ぎた注文は、成功にしない（決済の記録も残さない）", async () => {
     const orderId = await newOrder();
     await expect(settlePayment(prisma, orderId, true, minutes(15))).rejects.toMatchObject({ code: "not_payable" });
     expect(await paymentOf(orderId)).toBeNull();
@@ -126,17 +126,33 @@ describe("模擬決済（購入確定）", () => {
 
   it("取り消し済みの注文・ない注文には支払えない", async () => {
     const orderId = await newOrder();
-    await releaseReservation(prisma, orderId, "customer_cancelled", minutes(1));
+    await releaseReservation(prisma, orderId, minutes(1));
     await expect(settlePayment(prisma, orderId, true, minutes(2))).rejects.toMatchObject({ code: "not_payable" });
     await expect(settlePayment(prisma, "no-such-order", true, minutes(2))).rejects.toMatchObject({ code: "not_found" });
     expect(await prisma.payment.count()).toBe(0);
   });
 
-  it("注文が決済待ちでなければ、仮押さえが残っていても支払えない（念のための確かめ）", async () => {
+  it("注文が決済待ちでなければ、仮確保が残っていても支払えない（念のための確かめ）", async () => {
     const orderId = await newOrder();
     await prisma.order.update({ where: { id: orderId }, data: { status: "cancelled" } }); // ふつうは起きない食い違いをわざと作る
     await expect(settlePayment(prisma, orderId, true, minutes(2))).rejects.toMatchObject({ code: "not_payable" });
     expect(await prisma.payment.count()).toBe(0);
+  });
+
+  it("失敗のあとお客さまが中断すると、枠が空き、決済は取り消し（cancelled）になる（prototype と同じ）", async () => {
+    const orderId = await newOrder();
+    await settlePayment(prisma, orderId, false, minutes(2));
+    expect(await releaseReservation(prisma, orderId, minutes(3))).toEqual({ released: true });
+    expect(await stateOf(orderId)).toEqual({ order: "cancelled", hold: "released", payment: "cancelled", logs: ["-→pending", "pending→cancelled"] });
+    expect(await remainingOn(DATE, minutes(3))).toBe(5);
+  });
+
+  it("決済待ち（pending）の決済の行が残っていれば、期限切れのときに取り消し（cancelled）にする（prototype と同じ）", async () => {
+    const orderId = await newOrder();
+    // 今の流れでは決済待ちの行は残らない（ボタンを押したときに作って、その場で成功か失敗にする）。prototype の決まりを確かめるために直接作る
+    await prisma.payment.create({ data: { orderId, provider: PAYMENT_PROVIDER, idempotencyKey: paymentIdempotencyKey(orderId), amount: 2700 } });
+    expect(await remainingOn(DATE, minutes(16))).toBe(5); // ここで期限切れ（expired）になる
+    expect(await stateOf(orderId)).toEqual({ order: "expired", hold: "expired", payment: "cancelled", logs: ["-→pending", "pending→expired"] });
   });
 
   it("別々の注文は、別々の決済になり、受取番号は確定した順", async () => {
