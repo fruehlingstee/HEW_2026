@@ -101,9 +101,9 @@ stateDiagram-v2
   [*] --> pending : 注文を作る（お客さま）
   pending --> confirmed : 支払いの成功（自動）
   pending --> expired : 仮確保の15分切れ（自動）
-  pending --> cancelled : キャンセル（お客さま・店舗）
+  pending --> cancelled : キャンセル<br>（お客さま・店舗）
   confirmed --> in_production : 製造を始める（店舗）
-  confirmed --> cancelled : キャンセル（お客さま・店舗）
+  confirmed --> cancelled : キャンセル<br>（お客さま・店舗）
   confirmed --> rejected : 却下（店舗）
   in_production --> ready : できあがり（店舗）
   ready --> completed : 引き渡し（店舗）
@@ -146,9 +146,10 @@ prototype では、行ける先を `transitions` という表で決めている�
 
 ## 4. ER図
 
-prototype の `docs/er02.dbml` から作った（30表・41のつながり）。線のラベルは外部キーの列。`||` は「必ずある」、`|o` は「ないこともある（NULL 可）」を表す。
+prototype の `docs/er02.dbml` から作った（30表・41のつながり）。`rate_limits` はほかの表とつながらないので、箱だけを置いた。線のラベルは外部キーの列。`||` は「必ずある」、`|o` は「ないこともある（NULL 可）」を表す。
 
 ```mermaid
+%%{init: {"er": {"minEntityWidth": 280}}}%%
 erDiagram
   users ||--o{ auth_sessions : "user_id"
   users ||--o{ store_memberships : "user_id"
@@ -191,6 +192,7 @@ erDiagram
   users ||--o{ auth_action_tokens : "user_id"
   users ||--o{ user_consents : "user_id"
   users |o--o{ email_deliveries : "user_id"
+  rate_limits
 ```
 
 ### デザイン・配置・注文の参照の向き
