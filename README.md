@@ -37,7 +37,7 @@ http://localhost:3000 を開くとCakeCanvasの名称とキャッチコピーが
 
 ### DB（Prisma）
 
-DBにはPrisma 7とNeon（PostgreSQL）を使います。表は21あります（[ER図](docs/db-er.md)）。`npm ci` のあとに `prisma generate` が自動で動き、`src/generated/prisma/` にコードを作ります（Gitには入れません）。
+DBにはPrisma 7とNeon（PostgreSQL）を使います。表は22あります（[ER図](docs/db-er.md)。用語・注文状態は [domain.md](docs/domain.md)）。`npm ci` のあとに `prisma generate` が自動で動き、`src/generated/prisma/` にコードを作ります（Gitには入れません）。
 
 接続先がなくても、画面の起動・チェック・ビルドは動きます。DBにつなぐときは、`.env.example` を `.env.local` にコピーして、Neonの接続先を書きます。`.env.local` はGitに入れず、値をリポジトリ・PR・Discordへ貼り付けないでください。
 
@@ -88,7 +88,8 @@ prisma/                       DBの設計図・マイグレーション・シー
 prisma.config.ts              Prismaコマンドの設定
 src/server/db/                アプリからDBにつなぐ入り口
 .env.example                  接続先の変数名の見本（値は空）
-docs/db-er.md                 DBのER図（最終モデル）
+docs/domain.md                用語・ER図・注文状態（#27。基準は prototype）
+docs/db-er.md                 DBのER図（今のDB）
 memo/                         既存の参考画像
 .github/pull_request_template.md
 .github/workflows/ci.yml
