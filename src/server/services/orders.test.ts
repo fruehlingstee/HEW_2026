@@ -23,18 +23,19 @@ afterAll(async () => {
 // シードの店舗（5号・6号・苺）に、見本のデザインで使うパーツを足す
 beforeEach(async () => {
   await resetToSeed(prisma);
+  // ID は呼び名、kind は prototype の商品マスタと同じ（生クリームの絞りは border_decoration、外周デコは border_band）
   const extra = [
-    ["cream", "cream", "生クリーム", 20],
+    ["cream", "border_decoration", "生クリーム", 20],
     ["color", "color_fee", "デコ色変更", 50],
     ["plate", "message_plate", "メッセージプレート", 300],
     ["filling-strawberry", "filling", "苺カット", 200],
-    ["border-border1", "border_decoration", "外周デコ（ドレープ）", 0],
+    ["border-border1", "border_band", "外周デコ（ドレープ）", 0],
     ["nappe", "nappe", "ナッペ", 0],
   ] as const;
-  for (const [code, kind, name, price] of extra) {
-    await prisma.part.create({ data: { id: `demo-${code}`, storeId: "demo-store", code, kind, name, unitPriceExclTax: price, assetKey: code, assetVersion: "1" } });
+  for (const [id, kind, name, price] of extra) {
+    await prisma.part.create({ data: { id, storeId: "demo-store", kind, name, unitPriceExclTax: price, assetKey: id, assetVersion: "1" } });
   }
-  await prisma.partAllergen.create({ data: { partId: "demo-cream", allergenId: "milk", containsType: "contains" } });
+  await prisma.partAllergen.create({ data: { partId: "cream", allergenId: "milk", containsType: "contains" } });
 });
 
 // 日本時間（UTC＋9時間）で時刻を作る
@@ -44,7 +45,8 @@ const NOW = jst("2026-12-01", "10:00");
 /** 見本のデザイン（6号・苺3・生クリーム2・プレート・中のフルーツ・外周デコ・ナッペ）を DB に作る */
 async function addDesign(storeId = "demo-store") {
   const record = fullDesignRecord();
-  const partId = async (code: string) => (await prisma.part.findUniqueOrThrow({ where: { storeId_code: { storeId, code } } })).id;
+  // パーツの ID は呼び名そのもの（prototype と同じ）。その店舗のパーツであることも確かめる
+  const partId = async (code: string) => (await prisma.part.findFirstOrThrow({ where: { id: code, storeId } })).id;
   const design = await prisma.design.create({
     data: {
       storeId,
@@ -105,17 +107,19 @@ describe("注文を作る", () => {
     });
 
     const items = await prisma.orderItem.findMany({ where: { orderId: created.orderId }, orderBy: { lineNo: "asc" } });
+    // kind はパーツの kind のまま（prototype と同じ）
     expect(items.map((i) => [i.lineNo, i.kind, i.nameSnapshot, i.unitPriceExclTax, i.quantity, i.lineTotalExclTax])).toEqual([
       [1, "base", "6号ケーキ", 3000, 1, 3000],
-      [2, "topping", "苺", 150, 3, 450],
-      [3, "topping", "生クリーム", 20, 2, 40],
-      [4, "color", "デコ色変更", 50, 1, 50],
-      [5, "plate", "メッセージプレート", 300, 1, 300],
+      [2, "standard", "苺", 150, 3, 450],
+      [3, "border_decoration", "生クリーム", 20, 2, 40],
+      [4, "color_fee", "デコ色変更", 50, 1, 50],
+      [5, "message_plate", "メッセージプレート", 300, 1, 300],
       [6, "filling", "苺カット", 200, 1, 200],
-      [7, "border", "外周デコ（ドレープ）", 0, 1, 0],
+      [7, "border_band", "外周デコ（ドレープ）", 0, 1, 0],
       [8, "nappe", "ナッペ", 0, 1, 0],
     ]);
-    expect(items[1].sourcePartId).toBe("demo-strawberry");
+    expect(items.map((i) => i.sourcePartId)).toEqual(["base-6", "strawberry", "cream", "color", "plate", "filling-strawberry", "border-border1", "nappe"]);
+    expect(items[1].sourcePartId).toBe("strawberry");
 
     const snapshot = await prisma.orderDesignSnapshot.findUniqueOrThrow({ where: { orderId: created.orderId } });
     expect(snapshot.schemaVersion).toBe(1);
@@ -179,9 +183,9 @@ describe("金額はサーバーで決める", () => {
   it("あとでマスタの単価を変えても、注文の金額と明細は変わらない", async () => {
     const designId = await addDesign();
     const created = await createOrder(prisma, input(designId), NOW);
-    await prisma.part.update({ where: { id: "demo-strawberry" }, data: { unitPriceExclTax: 300 } });
+    await prisma.part.update({ where: { id: "strawberry" }, data: { unitPriceExclTax: 300 } });
     expect((await prisma.order.findUniqueOrThrow({ where: { id: created.orderId } })).totalAmount).toBe(4363);
-    expect((await prisma.orderItem.findFirstOrThrow({ where: { orderId: created.orderId, kind: "topping", nameSnapshot: "苺" } })).lineTotalExclTax).toBe(450);
+    expect((await prisma.orderItem.findFirstOrThrow({ where: { orderId: created.orderId, kind: "standard", nameSnapshot: "苺" } })).lineTotalExclTax).toBe(450);
   });
 
   it("あとでデザインを変えても、注文の中身（スナップショット）は変わらない", async () => {
@@ -208,7 +212,15 @@ describe("注文を受けないとき（注文も枠も作らない）", () => {
 
   it("使えなくなったパーツがある", async () => {
     const designId = await addDesign();
-    await prisma.part.update({ where: { id: "demo-nappe" }, data: { isActive: false } });
+    await prisma.part.update({ where: { id: "nappe" }, data: { isActive: false } });
+    await expect(createOrder(prisma, input(designId), NOW)).rejects.toMatchObject({ code: "parts_unavailable" });
+    expect((await counts()).orders).toBe(0);
+  });
+
+  it("別の店舗にしかないパーツの単価は使わない（その店舗の商品マスタだけで計算する）", async () => {
+    const designId = await addDesign();
+    await prisma.store.create({ data: { id: "other-store", slug: "other", name: "別の店舗", timezone: "Asia/Tokyo" } });
+    await prisma.part.update({ where: { id: "nappe" }, data: { storeId: "other-store" } }); // ナッペを、別の店舗だけのパーツにする
     await expect(createOrder(prisma, input(designId), NOW)).rejects.toMatchObject({ code: "parts_unavailable" });
     expect((await counts()).orders).toBe(0);
   });

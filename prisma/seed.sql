@@ -13,12 +13,12 @@ INSERT INTO "store_weekly_capacity" ("store_id", "weekday", "capacity_points")
 SELECT 'demo-store', d, 5 FROM generate_series(0, 6) AS d
 ON CONFLICT DO NOTHING;
 
--- パーツ：ケーキ本体（5号・6号）と苺
-INSERT INTO "parts" ("id", "store_id", "code", "kind", "name", "unit_price_excl_tax", "asset_key", "asset_version", "is_active")
+-- パーツ：ケーキ本体（5号・6号）と苺。ID は呼び名そのもの（prototype と同じ）
+INSERT INTO "parts" ("id", "store_id", "kind", "name", "unit_price_excl_tax", "asset_key", "asset_version", "is_active")
 VALUES
-  ('demo-base',       'demo-store', 'base',       'base',     '5号ケーキ', 2500, 'procedural/base',                  '2', true),
-  ('demo-base-6',     'demo-store', 'base-6',     'base',     '6号ケーキ', 3000, 'procedural/base-6',                '2', true),
-  ('demo-strawberry', 'demo-store', 'strawberry', 'standard', '苺',         150, 'fruits/strawberry-hulled-tip-up', '1', true)
+  ('base',       'demo-store', 'base',     '5号ケーキ', 2500, 'procedural/base',                  '2', true),
+  ('base-6',     'demo-store', 'base',     '6号ケーキ', 3000, 'procedural/base-6',                '2', true),
+  ('strawberry', 'demo-store', 'standard', '苺',         150, 'fruits/strawberry-hulled-tip-up', '1', true)
 ON CONFLICT DO NOTHING;
 
 -- アレルゲン（最小限：特定原材料のうち、ケーキ本体に含まれる3つ）
@@ -28,5 +28,5 @@ ON CONFLICT DO NOTHING;
 
 -- ケーキ本体（5号・6号）は卵・乳・小麦を含む。苺は特定原材料を含まない
 INSERT INTO "part_allergens" ("part_id", "allergen_id", "contains_type")
-SELECT p, a, 'contains' FROM unnest(ARRAY['demo-base', 'demo-base-6']) AS p, unnest(ARRAY['egg', 'milk', 'wheat']) AS a
+SELECT p, a, 'contains' FROM unnest(ARRAY['base', 'base-6']) AS p, unnest(ARRAY['egg', 'milk', 'wheat']) AS a
 ON CONFLICT DO NOTHING;

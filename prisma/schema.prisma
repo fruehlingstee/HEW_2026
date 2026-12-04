@@ -47,10 +47,10 @@ model Store {
 
 /// 商品・飾りのマスタ。在庫数は持たない。is_active で新規利用だけを止め、過去の注文はスナップショットで残す
 model Part {
-  id               String  @id @default(cuid())
+  /// パーツの呼び名がそのまま ID（base・strawberry・filling-strawberry・nappe など。prototype と同じ）。料金計算もこの ID で単価を探す
+  id               String  @id
   storeId          String  @map("store_id")
-  /// 料金計算で使う呼び名（strawberry・nappe など）。店舗の中で重複なし（補完案 G-6）
-  code             String
+  /// パーツの種類（base・standard・filling・border_band・nappe・message_plate・color_fee など。prototype と同じ）。注文明細の kind にそのまま写す
   kind             String
   name             String
   /// 税抜の単価（円）
@@ -65,7 +65,6 @@ model Part {
   fillings   DesignFilling[]
   orderItems OrderItem[]
 
-  @@unique([storeId, code])
   // 店舗を越えた参照を防ぐため、ほかの表から (id, store_id) の組で参照できるようにする（#30 の placements など）
   @@unique([id, storeId])
   @@map("parts")
@@ -280,7 +279,7 @@ model OrderItem {
   orderId          String  @map("order_id")
   /// 注文の中の行番号
   lineNo           Int     @map("line_no")
-  /// 明細の種類（本体・飾り・色の追加料金など）
+  /// 明細の種類。パーツの kind をそのまま写す（base・standard・color_fee など。prototype と同じ）
   kind             String
   /// 元にしたパーツ。パーツが消えても明細は残る
   sourcePartId     String? @map("source_part_id")

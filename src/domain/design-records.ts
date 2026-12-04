@@ -10,7 +10,7 @@ import { TOPPINGS, isAccent, isTintable, isToppingKind } from "./toppings";
 /** メッセージプレートのパーツの呼び名（補完案 G-4：プレートは placements の1行） */
 export const PLATE_CODE = "plate";
 
-/** placements の1行（パーツは呼び名 parts.code で持つ） */
+/** placements の1行（パーツは ID で持つ。パーツの ID は呼び名そのもの。prototype と同じ） */
 export type PlacementRecord = {
   seqNo: number;
   code: string;

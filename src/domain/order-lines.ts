@@ -14,11 +14,13 @@ export const COLOR_FEE_CODE = "color";
 /** 消費税率の初期値（1万分率。8% は 800） */
 export const DEFAULT_TAX_RATE_BPS = 800;
 
-export type PartPrice = { name: string; unitPriceExclTax: number };
-export type OrderLineKind = "base" | "topping" | "color" | "plate" | "filling" | "border" | "nappe";
+/** 店舗のパーツ1つ分。kind は parts.kind（base・standard・filling・border_band など） */
+export type PartPrice = { kind: string; name: string; unitPriceExclTax: number };
 export type OrderLine = {
   lineNo: number;
-  kind: OrderLineKind;
+  /** パーツの kind をそのまま写す（prototype と同じ） */
+  kind: string;
+  /** パーツの ID（＝呼び名） */
   code: string;
   name: string;
   unitPriceExclTax: number;
@@ -38,31 +40,32 @@ export class MissingPartError extends Error {
 }
 
 /**
- * デザインと店舗の単価（呼び名 → 名前・税抜単価）から、明細と金額を作る。
+ * デザインと店舗のパーツ（ID＝呼び名 → 種類・名前・税抜単価）から、明細と金額を作る。
+ * 明細の kind はパーツの kind（prototype と同じ）。並びは、本体・飾り・色の追加料金・プレート・中のフルーツ・外周デコ・ナッペ。
  * 税は小計に1回だけかけて切り捨てる。
  */
 export function priceOrder(design: Design, prices: Readonly<Record<string, PartPrice>>, taxRateBps: number = DEFAULT_TAX_RATE_BPS): OrderPrice {
   if (getPhotoPlates(design).length > 0) throw new MissingPartError(["photo-plate"]); // 写真プレートは 1/15 の判定（#69）まで受け付けない
 
-  const wanted: { kind: OrderLineKind; code: string; quantity: number }[] = [];
-  wanted.push({ kind: "base", code: getCakeSpec(design.size).partId, quantity: 1 });
+  const wanted: { code: string; quantity: number }[] = [];
+  wanted.push({ code: getCakeSpec(design.size).partId, quantity: 1 });
   for (const kind of TOPPING_KINDS) {
     const count = design.items.filter((item) => item.kind === kind).length;
-    if (count > 0) wanted.push({ kind: "topping", code: kind, quantity: count });
+    if (count > 0) wanted.push({ code: kind, quantity: count });
   }
   const colorCount = new Set(design.items.filter((item) => isTintable(item.kind)).map((item) => item.color.toUpperCase()).filter((color) => color !== "#FFFFFF")).size;
-  if (colorCount > 0) wanted.push({ kind: "color", code: COLOR_FEE_CODE, quantity: colorCount });
-  if (design.plate) wanted.push({ kind: "plate", code: "plate", quantity: 1 });
-  for (const kind of new Set(design.fillings)) wanted.push({ kind: "filling", code: fillingPartId(kind), quantity: 1 });
-  if (design.border !== "none") wanted.push({ kind: "border", code: borderPartId(design.border), quantity: 1 });
-  if (design.nappe) wanted.push({ kind: "nappe", code: NAPPE_PART_ID, quantity: 1 });
+  if (colorCount > 0) wanted.push({ code: COLOR_FEE_CODE, quantity: colorCount });
+  if (design.plate) wanted.push({ code: "plate", quantity: 1 });
+  for (const kind of new Set(design.fillings)) wanted.push({ code: fillingPartId(kind), quantity: 1 });
+  if (design.border !== "none") wanted.push({ code: borderPartId(design.border), quantity: 1 });
+  if (design.nappe) wanted.push({ code: NAPPE_PART_ID, quantity: 1 });
 
   const missing = wanted.map((w) => w.code).filter((code) => !Object.hasOwn(prices, code));
   if (missing.length > 0) throw new MissingPartError(missing);
 
   const lines = wanted.map((w, i): OrderLine => {
     const part = prices[w.code];
-    return { lineNo: i + 1, kind: w.kind, code: w.code, name: part.name, unitPriceExclTax: part.unitPriceExclTax, quantity: w.quantity, lineTotalExclTax: part.unitPriceExclTax * w.quantity };
+    return { lineNo: i + 1, kind: part.kind, code: w.code, name: part.name, unitPriceExclTax: part.unitPriceExclTax, quantity: w.quantity, lineTotalExclTax: part.unitPriceExclTax * w.quantity };
   });
   const subtotalExclTax = lines.reduce((sum, line) => sum + line.lineTotalExclTax, 0);
   const taxAmount = Math.floor((subtotalExclTax * taxRateBps) / 10000);

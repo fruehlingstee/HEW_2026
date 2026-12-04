@@ -25,16 +25,17 @@ afterAll(async () => {
 // シードの店舗（slug は demo。5号・6号・苺）に、見本のデザインで使うパーツを足す
 beforeEach(async () => {
   await resetToSeed(prisma);
+  // ID は呼び名、kind は prototype の商品マスタと同じ（生クリームの絞りは border_decoration、外周デコは border_band）
   const extra = [
-    ["cream", "cream", "生クリーム", 20],
+    ["cream", "border_decoration", "生クリーム", 20],
     ["color", "color_fee", "デコ色変更", 50],
     ["plate", "message_plate", "メッセージプレート", 300],
     ["filling-strawberry", "filling", "苺カット", 200],
-    ["border-border1", "border_decoration", "外周デコ（ドレープ）", 0],
+    ["border-border1", "border_band", "外周デコ（ドレープ）", 0],
     ["nappe", "nappe", "ナッペ", 0],
   ] as const;
-  for (const [code, kind, name, price] of extra) {
-    await prisma.part.create({ data: { id: `demo-${code}`, storeId: "demo-store", code, kind, name, unitPriceExclTax: price, assetKey: code, assetVersion: "1" } });
+  for (const [id, kind, name, price] of extra) {
+    await prisma.part.create({ data: { id, storeId: "demo-store", kind, name, unitPriceExclTax: price, assetKey: id, assetVersion: "1" } });
   }
 });
 
@@ -70,8 +71,8 @@ const renumbered = (design: Design): Design => {
 const create = (design: unknown = sample(), storeSlug: unknown = "demo") => createDesign(prisma, { storeSlug, design }, NOW);
 const errorOf = (promise: Promise<unknown>) => promise.then(() => null, (error: { name: string; code: string; message: string }) => ({ name: error.name, code: error.code, message: error.message }));
 const rowsOf = async (designId: string) => ({
-  placements: await prisma.placement.findMany({ where: { designId }, orderBy: { seqNo: "asc" }, select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, part: { select: { code: true } } } }),
-  fillings: (await prisma.designFilling.findMany({ where: { designId }, select: { part: { select: { code: true } } } })).map((f) => f.part.code),
+  placements: await prisma.placement.findMany({ where: { designId }, orderBy: { seqNo: "asc" }, select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true } }),
+  fillings: (await prisma.designFilling.findMany({ where: { designId }, select: { partId: true } })).map((f) => f.partId),
 });
 
 describe("デザインを作る・読む", () => {
@@ -98,9 +99,9 @@ describe("デザインを作る・読む", () => {
       .toEqual({ cakeSize: 6, spongeColor: "#E8C795", creamColor: "#F5C4CF", messageText: "おめでとう", borderStyle: "border1", nappe: true });
     expect(await rowsOf(designId)).toEqual({
       placements: [
-        { seqNo: 1, positionX: 40, positionZ: -30, rotationX: 0, rotationY: 45, color: null, part: { code: "strawberry" } }, // 色を変えない飾りは色を保存しない
-        { seqNo: 2, positionX: -60, positionZ: 50, rotationX: 0, rotationY: 0, color: "#C8A2D6", part: { code: "cream" } },
-        { seqNo: 3, positionX: -12.5, positionZ: 20, rotationX: 60, rotationY: 15, color: null, part: { code: "plate" } },
+        { seqNo: 1, positionX: 40, positionZ: -30, rotationX: 0, rotationY: 45, color: null, partId: "strawberry" }, // 色を変えない飾りは色を保存しない
+        { seqNo: 2, positionX: -60, positionZ: 50, rotationX: 0, rotationY: 0, color: "#C8A2D6", partId: "cream" },
+        { seqNo: 3, positionX: -12.5, positionZ: 20, rotationX: 60, rotationY: 15, color: null, partId: "plate" },
       ],
       fillings: ["filling-strawberry"],
     });
@@ -109,7 +110,7 @@ describe("デザインを作る・読む", () => {
   it("プレートがなければ、メッセージも置き方も保存しない（読み直すと、メッセージは空・置き方は既定。prototype と同じ）", async () => {
     const created = await create({ ...sample(), plate: false });
     expect((await prisma.design.findUniqueOrThrow({ where: { id: created.designId } })).messageText).toBeNull();
-    expect((await rowsOf(created.designId)).placements.map((p) => p.part.code)).toEqual(["strawberry", "cream"]);
+    expect((await rowsOf(created.designId)).placements.map((p) => p.partId)).toEqual(["strawberry", "cream"]);
     expect((await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken })).design)
       .toMatchObject({ plate: false, message: "", plateLayout: { style: "flat", x: 0, y: 4, rotation: 0 } });
   });
@@ -139,7 +140,7 @@ describe("更新する", () => {
     expect(saved).toEqual({ designId: created.designId, version: 2 });
     const loaded = await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken });
     expect(loaded).toEqual({ designId: created.designId, version: 2, design: renumbered(changed()) });
-    expect(await rowsOf(created.designId)).toEqual({ placements: [expect.objectContaining({ seqNo: 1, part: { code: "strawberry" } })], fillings: [] });
+    expect(await rowsOf(created.designId)).toEqual({ placements: [expect.objectContaining({ seqNo: 1, partId: "strawberry" })], fillings: [] });
     expect((await prisma.design.findUniqueOrThrow({ where: { id: created.designId } })).updatedAt).toEqual(minutes(5));
   });
 
@@ -252,9 +253,9 @@ describe("入力の検証", () => {
   });
 
   it("店舗にない・提供停止中のパーツは断る（prototype と同じ文）", async () => {
-    await prisma.part.update({ where: { id: "demo-base-6" }, data: { isActive: false } });
-    await prisma.part.update({ where: { id: "demo-nappe" }, data: { isActive: false } });
-    await prisma.part.delete({ where: { id: "demo-plate" } });
+    await prisma.part.update({ where: { id: "base-6" }, data: { isActive: false } });
+    await prisma.part.update({ where: { id: "nappe" }, data: { isActive: false } });
+    await prisma.part.delete({ where: { id: "plate" } });
     const cases: [Design, string][] = [
       [sample(), "選択したサイズのケーキは提供停止中です。別のサイズを選んでください。"],
       [{ ...sample(), size: 5, items: [{ id: 1, kind: "blueberry", x: 0, y: 0, rotation: 0, color: "#53638D" }] }, "提供停止中の飾りがあります。取り除いてください。"],
@@ -273,24 +274,24 @@ describe("入力の検証", () => {
   });
 
   it.each([
-    ["demo-base-6", "選択したサイズのケーキは提供停止中です。別のサイズを選んでください。"],
-    ["demo-strawberry", "提供停止中の飾りがあります。取り除いてください。"],
-    ["demo-filling-strawberry", "提供停止中の中のフルーツがあります。選択を外してください。"],
-    ["demo-border-border1", "提供停止中の外周デコが選ばれています。別の外周デコを選んでください。"],
-    ["demo-nappe", "ナッペは提供停止中です。「ナッペなし」を選んでください。"],
+    ["base-6", "選択したサイズのケーキは提供停止中です。別のサイズを選んでください。"],
+    ["strawberry", "提供停止中の飾りがあります。取り除いてください。"],
+    ["filling-strawberry", "提供停止中の中のフルーツがあります。選択を外してください。"],
+    ["border-border1", "提供停止中の外周デコが選ばれています。別の外周デコを選んでください。"],
+    ["nappe", "ナッペは提供停止中です。「ナッペなし」を選んでください。"],
   ])("店舗にあっても、%s が提供停止中なら断る", async (id, message) => {
     await prisma.part.update({ where: { id }, data: { isActive: false } });
     expect(await errorOf(create())).toEqual({ name: "DesignError", code: "parts_unavailable", message });
   });
 
   it("プレートは、店舗にあれば提供停止中でも置ける（prototype と同じ）", async () => {
-    await prisma.part.update({ where: { id: "demo-plate" }, data: { isActive: false } });
+    await prisma.part.update({ where: { id: "plate" }, data: { isActive: false } });
     expect((await create()).version).toBe(1);
   });
 
   it("別の店舗のパーツは使えない（別の店舗にだけある飾り）", async () => {
     await prisma.store.create({ data: { id: "other-store", slug: "other", name: "別の店舗", timezone: "Asia/Tokyo" } });
-    await prisma.part.create({ data: { id: "other-blueberry", storeId: "other-store", code: "blueberry", kind: "standard", name: "ブルーベリー", unitPriceExclTax: 80, assetKey: "x", assetVersion: "1" } });
+    await prisma.part.create({ data: { id: "blueberry", storeId: "other-store", kind: "standard", name: "ブルーベリー", unitPriceExclTax: 80, assetKey: "x", assetVersion: "1" } });
     const design = { ...sample(), items: [{ id: 1, kind: "blueberry" as const, x: 0, y: 0, rotation: 0, color: "#53638D" }] };
     expect(await errorOf(create(design))).toMatchObject({ code: "parts_unavailable", message: "提供停止中の飾りがあります。取り除いてください。" });
   });

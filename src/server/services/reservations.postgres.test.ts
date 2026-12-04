@@ -16,7 +16,7 @@ import { confirmReservation, reservePickup } from "./reservations";
 // マイグレーションを当ててから（npm.cmd run db:deploy）
 //   $env:RUN_POSTGRES_TESTS = "1"
 //   npx.cmd vitest run src/server/services/reservations.postgres.test.ts
-// テスト用の店舗・回数を作って試し、最後に消す。
+// テスト用の店舗・回数を作って試し、最後に消す（デザインの保存だけは、シードの店舗 demo のパーツを使い、作ったデザインを消す）。
 const enabled = process.env.RUN_POSTGRES_TESTS === "1";
 if (enabled && existsSync(".env.local")) process.loadEnvFile(".env.local");
 
@@ -95,18 +95,17 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(await prisma.webhookEvent.count({ where: { payment: { orderId: reserved.orderId } } })).toBe(1);
     }), 120_000);
 
-  it("同じ版のデザインを同時に10回保存しても、通るのは1回だけ（#38）", () =>
-    withTestStore(async (prisma, storeId) => {
-      await prisma.part.createMany({
-        data: [
-          { id: `${storeId}-base`, storeId, code: "base", kind: "base", name: "5号ケーキ", unitPriceExclTax: 2500, assetKey: "procedural/base", assetVersion: "2" },
-          { id: `${storeId}-strawberry`, storeId, code: "strawberry", kind: "standard", name: "苺", unitPriceExclTax: 150, assetKey: "fruits/strawberry", assetVersion: "1" },
-        ],
-      });
-      const created = await createDesign(prisma, { storeSlug: storeId, design: { ...emptyDesign(), border: "none" } });
+  it("同じ版のデザインを同時に10回保存しても、通るのは1回だけ（#38）", async () => {
+    // パーツの ID は呼び名で、店舗をまたいで1つ（prototype と同じ1店舗）。テスト用の店舗には base・strawberry を作れないので、
+    // シードの店舗（slug は demo）のパーツを使い、作ったデザインだけを最後に消す
+    const prisma = connect();
+    let designId: string | undefined;
+    try {
+      const created = await createDesign(prisma, { storeSlug: "demo", design: { ...emptyDesign(), border: "none" } });
+      designId = created.designId;
       const save = (i: number) =>
         updateDesign(prisma, {
-          storeSlug: storeId,
+          storeSlug: "demo",
           designId: created.designId,
           editToken: created.editToken,
           expectedVersion: 1,
@@ -118,7 +117,15 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(reasons).toEqual(Array(9).fill("version_conflict"));
       expect((await prisma.design.findUniqueOrThrow({ where: { id: created.designId } })).version).toBe(2);
       expect(await prisma.placement.count({ where: { designId: created.designId } })).toBe(1); // 配置が二重にならない
-    }), 120_000);
+    } finally {
+      if (designId) {
+        await prisma.placement.deleteMany({ where: { designId } });
+        await prisma.designFilling.deleteMany({ where: { designId } });
+        await prisma.design.deleteMany({ where: { id: designId } });
+      }
+      await prisma.$disconnect();
+    }
+  }, 120_000);
 
   it("回数制限を同時に40回数えても、数えもれがなく、通すのは30回だけ（#49）", async () => {
     const prisma = connect();
