@@ -1,4 +1,6 @@
-# DBのER図（最終モデル）
+# DBのER図（今のDB）
+
+> 決まったモデル（用語・ER図・注文状態）は [domain.md](domain.md) にある（#27。基準は prototype）。この図は今の DB で、prototype との違いは domain.md の「6. 今のリポジトリとの違い」にまとめた。違いは別の Issue で prototype に合わせて直し、そのたびにこの図も作り直す。
 
 `prisma/schema.prisma`（Issue #29〜#33）から作ったER図。設計の元は統合DB案v4（PR #96の `output/db-design/`）と、その補完案（PR #98の `plan/db-v4-supplement-proposal.md`）。設計図を変えたら、この図も作り直す。
 

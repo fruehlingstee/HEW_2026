@@ -78,7 +78,7 @@ Prisma 7.10.1と、PostgreSQL（Neon）用のアダプター `@prisma/adapter-pg
 
 | ファイル | 役目 |
 |---|---|
-| `prisma/schema.prisma` | DBの設計図。21の表（[ER図](db-er.md)） |
+| `prisma/schema.prisma` | DBの設計図。22の表（[ER図](db-er.md)） |
 | `prisma/migrations/` | マイグレーション。初回（`20261201013000_init`）の最後に、設計図に書けないCHECK制約を手で足している |
 | `prisma/seed.sql` | Local・Preview用のシード。IDを固定しているので、何回実行しても同じになる |
 | `src/server/db/constraints.test.ts` | DB制約のテスト。マイグレーションとシードをメモリ上のPostgreSQL（pglite）に当てて確かめる |
