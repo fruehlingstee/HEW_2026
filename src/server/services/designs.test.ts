@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { m6, rad, rounded } from "../../domain/design-records.fixture";
 import { emptyDesign, parseDesign, type Design } from "../../domain/model";
 import { DEFAULT_PLATE_LAYOUT } from "../../domain/plate";
 import { codeFromHash, decodeDesign, shareUrl } from "../../domain/share-code";
@@ -71,8 +72,7 @@ const renumbered = (design: Design): Design => {
 const create = (design: unknown = sample(), storeSlug: unknown = "demo") => createDesign(prisma, { storeSlug, design }, NOW);
 const errorOf = (promise: Promise<unknown>) => promise.then(() => null, (error: { name: string; code: string; message: string }) => ({ name: error.name, code: error.code, message: error.message }));
 const rowsOf = async (designId: string) => ({
-  placements: await prisma.placement.findMany({ where: { designId }, orderBy: { seqNo: "asc" }, select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true } }),
-  fillings: (await prisma.designFilling.findMany({ where: { designId }, select: { partId: true } })).map((f) => f.partId),
+  placements: await prisma.placement.findMany({ where: { designId }, orderBy: { seqNo: "asc" }, select: { seqNo: true, positionX: true, positionY: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true } }),
 });
 
 describe("デザインを作る・読む", () => {
@@ -80,7 +80,8 @@ describe("デザインを作る・読む", () => {
     const created = await create();
     expect(created.version).toBe(1);
     const loaded = await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken });
-    expect(loaded).toEqual({ designId: created.designId, version: 1, design: renumbered(sample()) });
+    // メートル・ラジアンを行き来すると最後のけたが変わることがあるので、小数9けたに丸めて比べる
+    expect(rounded(loaded)).toEqual({ designId: created.designId, version: 1, design: renumbered(sample()) });
   });
 
   it("合い札は1回だけ返し、DB にはハッシュだけを置く（共有用の列は使わない）", async () => {
@@ -93,24 +94,26 @@ describe("デザインを作る・読む", () => {
     expect((await create()).editToken).not.toBe(created.editToken);
   });
 
-  it("行は座標の約束（G-8）どおり。配置は prototype と同じ順（飾り→プレート）、外周デコ・ナッペは列、中のフルーツは別の表", async () => {
+  it("行は prototype の saveDesign と同じ。座標はメートル・向きはラジアンで、飾り→中のフルーツ→外周デコ→ナッペ→プレートの順の配置", async () => {
     const { designId } = await create();
-    expect(await prisma.design.findUniqueOrThrow({ where: { id: designId }, select: { cakeSize: true, spongeColor: true, creamColor: true, messageText: true, borderStyle: true, nappe: true } }))
-      .toEqual({ cakeSize: 6, spongeColor: "#E8C795", creamColor: "#F5C4CF", messageText: "おめでとう", borderStyle: "border1", nappe: true });
-    expect(await rowsOf(designId)).toEqual({
+    expect(await prisma.design.findUniqueOrThrow({ where: { id: designId }, select: { cakeSize: true, spongeColor: true, creamColor: true, messageText: true } }))
+      .toEqual({ cakeSize: 6, spongeColor: "#E8C795", creamColor: "#F5C4CF", messageText: "おめでとう" });
+    expect(rounded(await rowsOf(designId))).toEqual(rounded({
       placements: [
-        { seqNo: 1, positionX: 40, positionZ: -30, rotationX: 0, rotationY: 45, color: null, partId: "strawberry" }, // 色を変えない飾りは色を保存しない
-        { seqNo: 2, positionX: -60, positionZ: 50, rotationX: 0, rotationY: 0, color: "#C8A2D6", partId: "cream" },
-        { seqNo: 3, positionX: -12.5, positionZ: 20, rotationX: 60, rotationY: 15, color: null, partId: "plate" },
+        { seqNo: 1, positionX: m6(40), positionY: 0, positionZ: m6(-30), rotationX: 0, rotationY: rad(45), color: null, partId: "strawberry" }, // 色を変えない飾りは色を保存しない
+        { seqNo: 2, positionX: m6(-60), positionY: 0, positionZ: m6(50), rotationX: 0, rotationY: 0, color: "#C8A2D6", partId: "cream" },
+        { seqNo: 3, positionX: 0, positionY: -0.035, positionZ: 0, rotationX: 0, rotationY: 0, color: null, partId: "filling-strawberry" }, // 中段
+        { seqNo: 4, positionX: 0, positionY: -0.02, positionZ: 0, rotationX: 0, rotationY: 0, color: "#F5C4CF", partId: "border-border1" }, // クリームの色
+        { seqNo: 5, positionX: 0, positionY: 0, positionZ: 0, rotationX: 0, rotationY: 0, color: "#F5C4CF", partId: "nappe" }, // クリームの色
+        { seqNo: 6, positionX: m6(-12.5), positionY: 0, positionZ: m6(20), rotationX: rad(60), rotationY: rad(15), color: null, partId: "plate" },
       ],
-      fillings: ["filling-strawberry"],
-    });
+    }));
   });
 
   it("プレートがなければ、メッセージも置き方も保存しない（読み直すと、メッセージは空・置き方は既定。prototype と同じ）", async () => {
     const created = await create({ ...sample(), plate: false });
     expect((await prisma.design.findUniqueOrThrow({ where: { id: created.designId } })).messageText).toBeNull();
-    expect((await rowsOf(created.designId)).placements.map((p) => p.partId)).toEqual(["strawberry", "cream"]);
+    expect((await rowsOf(created.designId)).placements.map((p) => p.partId)).toEqual(["strawberry", "cream", "filling-strawberry", "border-border1", "nappe"]);
     expect((await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken })).design)
       .toMatchObject({ plate: false, message: "", plateLayout: { style: "flat", x: 0, y: 4, rotation: 0 } });
   });
@@ -121,26 +124,26 @@ describe("デザインを作る・読む", () => {
     const url = shareUrl("https://example.com", design);
     expect(url).not.toContain(created.designId);
     expect(url).not.toContain(created.editToken);
-    expect(decodeDesign(codeFromHash(new URL(url).hash))).toEqual(design);
+    expect(rounded(decodeDesign(codeFromHash(new URL(url).hash)))).toEqual(rounded(design));
   });
 
   it("飾りのない、いちばん簡単なデザインも保存できる", async () => {
     const created = await create({ ...emptyDesign(), border: "none" });
     expect((await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken })).design).toEqual(renumbered({ ...emptyDesign(), border: "none" }));
-    expect(await rowsOf(created.designId)).toEqual({ placements: [], fillings: [] });
+    expect(await rowsOf(created.designId)).toEqual({ placements: [] });
   });
 });
 
 describe("更新する", () => {
   const changed = (): Design => ({ ...sample(), size: 5, sponge: "#7B4A2E", plate: false, nappe: false, border: "none", fillings: [], items: [{ id: 1, kind: "strawberry", x: 0, y: 0, rotation: 0, color: "#CA3048" }] });
 
-  it("版が上がり、配置と中のフルーツが作り直される（古い行は残らない）", async () => {
+  it("版が上がり、配置が作り直される（中のフルーツ・外周デコ・ナッペの古い行も残らない）", async () => {
     const created = await create();
     const saved = await updateDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken, expectedVersion: 1, design: changed() }, minutes(5));
     expect(saved).toEqual({ designId: created.designId, version: 2 });
     const loaded = await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken });
-    expect(loaded).toEqual({ designId: created.designId, version: 2, design: renumbered(changed()) });
-    expect(await rowsOf(created.designId)).toEqual({ placements: [expect.objectContaining({ seqNo: 1, partId: "strawberry" })], fillings: [] });
+    expect(rounded(loaded)).toEqual({ designId: created.designId, version: 2, design: renumbered(changed()) });
+    expect(await rowsOf(created.designId)).toEqual({ placements: [expect.objectContaining({ seqNo: 1, partId: "strawberry" })] });
     expect((await prisma.design.findUniqueOrThrow({ where: { id: created.designId } })).updatedAt).toEqual(minutes(5));
   });
 
@@ -173,7 +176,7 @@ describe("更新する", () => {
     const created = await create();
     expect(await errorOf(updateDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken, expectedVersion: 1, design: { ...sample(), cream: "red" } })))
       .toMatchObject({ code: "invalid_design" });
-    expect(await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken })).toMatchObject({ version: 1, design: renumbered(sample()) });
+    expect(rounded(await getDesign(prisma, { storeSlug: "demo", designId: created.designId, editToken: created.editToken }))).toMatchObject({ version: 1, design: renumbered(sample()) });
   });
 
   it("注文したあとも更新でき、注文のスナップショットは変わらない（ロックしない）", async () => {

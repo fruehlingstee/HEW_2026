@@ -57,14 +57,7 @@ async function first<T>(sql: string): Promise<T | undefined> {
   return rows[0];
 }
 
-// テスト用のデータ。シードの店舗（demo-store）に加えて、別の店舗とデザイン・注文を作る
-async function addOtherStore() {
-  await db.exec(`
-    INSERT INTO stores (id, slug, name, timezone, updated_at) VALUES ('other-store', 'other', '別の店舗', 'Asia/Tokyo', now());
-    INSERT INTO parts (id, store_id, kind, name, unit_price_excl_tax, asset_key, asset_version)
-      VALUES ('other-strawberry', 'other-store', 'standard', '苺', 150, 'x', '1');
-  `);
-}
+// テスト用のデータ。シードの店舗（demo-store）に、デザイン・注文を作る
 async function addDesign(id = "design-1") {
   await db.exec(`INSERT INTO designs (id, store_id, sponge_color, cream_color, updated_at) VALUES ('${id}', 'demo-store', '#E8C795', '#FFFFFF', now())`);
 }
@@ -76,8 +69,8 @@ async function addOrder(id = "order-1", sequence: number | null = null) {
     VALUES ('${id}', '20261201-${String(orderSerial).padStart(4, "0")}', 'demo-store', '2026-12-24', ${sequence ?? "NULL"}, 2650, 800, 212, 2862, 'key-${id}', now())
   `);
 }
-const placement = (id: string, store: string, part: string, seqNo: number) =>
-  `INSERT INTO placements (id, design_id, store_id, part_id, seq_no, position_x, position_z) VALUES ('${id}', 'design-1', '${store}', '${part}', ${seqNo}, 10, 20)`;
+const placement = (id: string, part: string, seqNo: number, design = "design-1") =>
+  `INSERT INTO placements (id, design_id, part_id, seq_no, position_x, position_z) VALUES ('${id}', '${design}', '${part}', ${seqNo}, 0.01, 0.02)`;
 
 describe("シード", () => {
   it("何回入れても件数が変わらない", async () => {
@@ -103,35 +96,31 @@ describe("シード", () => {
   });
 });
 
-describe("店舗をまたいだ参照", () => {
+// 配置は、デザインとパーツを ID だけで指す（prototype と同じ。placements.store_id はない）。
+// その店舗のパーツだけを使うことは、アプリで確かめる（src/server/services/designs.ts の partIdsFor）
+describe("配置の参照", () => {
   beforeEach(async () => {
-    await addOtherStore();
     await addDesign();
   });
 
-  it("同じ店舗のパーツは置ける", async () => {
-    expect(await rejectionOf(placement("p1", "demo-store", "strawberry", 1))).toBe("");
+  it("あるデザインに、あるパーツは置ける", async () => {
+    expect(await rejectionOf(placement("p1", "strawberry", 1))).toBe("");
   });
 
-  it("別の店舗のパーツは置けない", async () => {
-    expect(await rejectionOf(placement("p1", "demo-store", "other-strawberry", 1))).toContain("placements_part_id_store_id_fkey");
+  it("ないパーツは置けない", async () => {
+    expect(await rejectionOf(placement("p1", "no-such-part", 1))).toContain("placements_part_id_fkey");
   });
 
-  it("店舗の列をごまかしても置けない", async () => {
-    expect(await rejectionOf(placement("p1", "other-store", "other-strawberry", 1))).toContain("placements_design_id_store_id_fkey");
-  });
-
-  it("中のフルーツも、別の店舗のパーツは選べない", async () => {
-    const sql = `INSERT INTO design_fillings (design_id, store_id, part_id) VALUES ('design-1', 'demo-store', 'other-strawberry')`;
-    expect(await rejectionOf(sql)).toContain("design_fillings_part_id_store_id_fkey");
+  it("ないデザインには置けない", async () => {
+    expect(await rejectionOf(placement("p1", "strawberry", 1, "no-such-design"))).toContain("placements_design_id_fkey");
   });
 });
 
 describe("重複", () => {
   it("同じデザインで配置の番号が重なると止まる", async () => {
     await addDesign();
-    await db.exec(placement("p1", "demo-store", "strawberry", 1));
-    expect(await rejectionOf(placement("p2", "demo-store", "strawberry", 1))).toContain("placements_design_id_seq_no_key");
+    await db.exec(placement("p1", "strawberry", 1));
+    expect(await rejectionOf(placement("p2", "strawberry", 1))).toContain("placements_design_id_seq_no_key");
   });
 
   it("パーツの ID（呼び名）は、店舗が違っても重ならない（prototype と同じく商品マスタは1つ）", async () => {
@@ -190,8 +179,8 @@ describe("重複", () => {
 describe("削除と孤児データ", () => {
   it("配置に使われているパーツは消せない", async () => {
     await addDesign();
-    await db.exec(placement("p1", "demo-store", "strawberry", 1));
-    expect(await rejectionOf(`DELETE FROM parts WHERE id = 'strawberry'`)).toContain("placements_part_id_store_id_fkey");
+    await db.exec(placement("p1", "strawberry", 1));
+    expect(await rejectionOf(`DELETE FROM parts WHERE id = 'strawberry'`)).toContain("placements_part_id_fkey");
   });
 
   it("明細がある注文は消せない", async () => {
@@ -265,7 +254,6 @@ describe("CHECK 制約", () => {
       constraint: "designs_sponge_color_check",
     },
     { label: "7号ケーキ", sql: design("cake_size", "7"), constraint: "designs_cake_size_check" },
-    { label: "ない外周デコ", sql: design("border_style", "'border9'"), constraint: "designs_border_style_check" },
     { label: "税が切り捨てになっていない", sql: order(2650, 213, 2863), constraint: "orders_tax_check" },
     { label: "合計が 小計＋税 と合わない", sql: order(2650, 212, 3000), constraint: "orders_total_check" },
     { label: "注文番号の形がおかしい", sql: order(2650, 212, 2862, "1201-001"), constraint: "orders_order_number_check" },

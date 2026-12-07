@@ -64,7 +64,6 @@ export async function resetToSeed(prisma: PrismaClient) {
   await prisma.platformFee.deleteMany();
   await prisma.capacityHold.deleteMany();
   await prisma.order.deleteMany();
-  await prisma.designFilling.deleteMany();
   await prisma.placement.deleteMany();
   await prisma.design.deleteMany();
   await prisma.dailyCapacity.deleteMany();
