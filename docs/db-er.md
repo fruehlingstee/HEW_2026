@@ -4,7 +4,7 @@
 
 `prisma/schema.prisma`（Issue #29〜#33）から作ったER図。設計の元は統合DB案v4（PR #96の `output/db-design/`）と、その補完案（PR #98の `plan/db-v4-supplement-proposal.md`）。設計図を変えたら、この図も作り直す。
 
-- 線のラベルは外部キーの列。`design_id, store_id` のように2列あるものは「組の外部キー」で、別の店舗のデザインやパーツを混ぜられないようにしている
+- 線のラベルは外部キーの列。`store_id, pickup_date` のように2列あるものは「組の外部キー」（2列の組で、別の表の1行を指す）
 - PK＝主キー、FK＝外部キー、UK＝1列の一意制約。複数列の一意制約は下の表
 - `enum` は決まった選択肢だけを入れられる列。CHECK制約は `prisma/migrations/` の各 `migration.sql` の最後にある（初回は `20261201013000_init`、そのあと #48・#49 で足した）
 
@@ -14,10 +14,8 @@ erDiagram
   parts ||--o{ part_allergens : "part_id"
   allergens ||--o{ part_allergens : "allergen_id"
   stores ||--o{ designs : "store_id"
-  designs ||--o{ placements : "design_id, store_id"
-  parts ||--o{ placements : "part_id, store_id"
-  designs ||--o{ design_fillings : "design_id, store_id"
-  parts ||--o{ design_fillings : "part_id, store_id"
+  designs ||--o{ placements : "design_id"
+  parts ||--o{ placements : "part_id"
   stores ||--o{ orders : "store_id"
   designs |o--o{ orders : "source_design_id"
   orders ||--o| order_design_snapshots : "order_id"
@@ -75,8 +73,6 @@ erDiagram
     text cream_color
     text message_text "NULL可"
     int cake_size
-    text border_style
-    bool nappe
     int version
     text share_token_hash UK "NULL可"
     text edit_token_hash UK "NULL可"
@@ -86,7 +82,6 @@ erDiagram
   placements {
     text id PK
     text design_id FK
-    text store_id FK
     text part_id FK
     int seq_no
     float8 position_x
@@ -97,11 +92,6 @@ erDiagram
     float8 rotation_z
     float8 scale
     text color "NULL可"
-  }
-  design_fillings {
-    text design_id PK, FK
-    text store_id FK
-    text part_id PK, FK
   }
   orders {
     text id PK
@@ -251,11 +241,8 @@ erDiagram
 
 | 表 | 列 | 防ぐこと |
 |---|---|---|
-| `parts` | (`id`, `store_id`) | 組の外部キーの参照先 |
 | `part_allergens` | (`part_id`, `allergen_id`) 主キー | 同じパーツに同じアレルゲンを2回付ける |
-| `designs` | (`id`, `store_id`) | 組の外部キーの参照先 |
 | `placements` | (`design_id`, `seq_no`) | 同じデザインで配置の番号が重なる |
-| `design_fillings` | (`design_id`, `part_id`) 主キー | 中のフルーツを2回選ぶ |
 | `orders` | (`store_id`, `pickup_date`, `pickup_sequence`) | 同じ店舗・受取日で受取番号が重なる |
 | `order_items` | (`order_id`, `line_no`) | 同じ注文で明細の行番号が重なる |
 | `store_weekly_capacity` | (`store_id`, `weekday`) 主キー | 同じ曜日を2回登録する |
@@ -271,9 +258,7 @@ erDiagram
 |---|---|---|
 | `stores` | `min_lead_days`・`max_advance_days`・`order_cutoff_time` を足す（初期値 3・60・"17:00"） | 受取日の受付条件（最短3日・60日先・17時締切）。v4 に保存先がなかった（#46） |
 | `orders` | `order_number` を足す（一意・空を許さない・形は CHECK 制約で YYYYMMDD-0001） | 人が読める注文番号。照会 URL にも使う（#48、open-questions B-10） |
-| `designs` | `cake_size`・`border_style`・`nappe` を足す | 5号・6号、外周デコ、ナッペ（補完案 G-1〜G-3） |
-| `placements` | `store_id` を足し、デザインとパーツを組の外部キーで参照する | 別の店舗のパーツを混ぜない（Issue #29の完了条件） |
-| `design_fillings` | 新しい表 | 中のフルーツ（補完案 G-5） |
+| `designs` | `cake_size` を足す | 5号・6号（補完案 G-1） |
 | `capacity_holds`・`payments`・`refunds`・`webhook_events`・`email_deliveries` | `status` を文字列から選択肢（enum）にする | 決まっていない値をDBで止める |
 | `refunds` | `rate_bps`・`last_error` を足す | 返金率と失敗の記録（企画書の返金の決まり） |
 | `email_deliveries` | `last_error` を足す | 送信の失敗の記録 |

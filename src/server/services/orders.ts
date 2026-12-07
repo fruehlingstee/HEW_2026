@@ -76,13 +76,10 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
         spongeColor: true,
         creamColor: true,
         messageText: true,
-        borderStyle: true,
-        nappe: true,
         placements: {
           orderBy: { seqNo: "asc" },
-          select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true },
+          select: { seqNo: true, positionX: true, positionY: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true },
         },
-        fillings: { select: { partId: true } },
       },
     });
     if (!record) throw new OrderError("design_not_found", "デザインが見つかりません。");
@@ -91,7 +88,6 @@ export async function createOrder(db: PrismaClient, input: CreateOrderInput, now
       design = designFromRecord({
         ...record,
         placements: record.placements.map(({ partId, ...p }) => ({ ...p, code: partId })),
-        fillingCodes: record.fillings.map((f) => f.partId),
       });
     } catch (error) {
       throw new OrderError("invalid_design", error instanceof Error ? error.message : "デザインの形式が正しくありません。");

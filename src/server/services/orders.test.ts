@@ -54,16 +54,14 @@ async function addDesign(storeId = "demo-store") {
       spongeColor: record.spongeColor,
       creamColor: record.creamColor,
       messageText: record.messageText,
-      borderStyle: record.borderStyle,
-      nappe: record.nappe,
     },
   });
+  // 中のフルーツ・外周デコ・ナッペも配置の行（prototype と同じ）
   for (const p of record.placements) {
     await prisma.placement.create({
-      data: { designId: design.id, storeId, partId: await partId(p.code), seqNo: p.seqNo, positionX: p.positionX, positionZ: p.positionZ, rotationX: p.rotationX, rotationY: p.rotationY, color: p.color },
+      data: { designId: design.id, partId: await partId(p.code), seqNo: p.seqNo, positionX: p.positionX, positionY: p.positionY, positionZ: p.positionZ, rotationX: p.rotationX, rotationY: p.rotationY, color: p.color },
     });
   }
-  for (const code of record.fillingCodes) await prisma.designFilling.create({ data: { designId: design.id, storeId, partId: await partId(code) } });
   return design.id;
 }
 

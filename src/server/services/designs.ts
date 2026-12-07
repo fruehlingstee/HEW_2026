@@ -1,7 +1,8 @@
 // デザインを作る・読む・更新する（Issue #38）。prototype の saveDesign・designView と同じ決まりで保存する。
 // ・形は parseDesign、プレートの文字は messageError で確かめる（Zod は使わない。prototype と同じ）
-// ・使えるパーツは、その店舗のものだけ。店舗は storeSlug で決める（別の店舗のパーツは、DB の組の外部キーでも止まる）
-// ・更新は「開いたときの版」と同じときだけ。版を1つ上げ、配置と中のフルーツを作り直す（別のタブの古い内容で上書きしない）
+// ・使えるパーツは、その店舗のものだけ。店舗は storeSlug で決める
+// ・更新は「開いたときの版」と同じときだけ。版を1つ上げ、配置を作り直す（別のタブの古い内容で上書きしない）
+// ・中のフルーツ・外周デコ・ナッペも配置の行（prototype と同じ。src/domain/design-records.ts）
 // ・デザインはロックしない（統合DB案v4・prototype と同じ）。注文の中身は、注文のスナップショットで固定する（#48）
 // ・会員の表がまだないので、作ったときに1回だけ渡す「編集用の合い札」で、読む人・更新する人を確かめる（prototype のゲスト用 Cookie の代わり）。
 //   DB には合い札のハッシュだけを置く（#49 の照会トークンと同じ作り方）
@@ -97,18 +98,16 @@ async function partIdsFor(db: Db, storeId: string, design: Design): Promise<Set<
   return new Set(parts.map((p) => p.id));
 }
 
-/** designs の列（配置と中のフルーツ以外） */
+/** designs の列（配置以外） */
 const columnsOf = (record: DesignRecord) => ({
   cakeSize: record.cakeSize,
   spongeColor: record.spongeColor,
   creamColor: record.creamColor,
   messageText: record.messageText,
-  borderStyle: record.borderStyle,
-  nappe: record.nappe,
 });
 
-/** 配置と中のフルーツの行を作る */
-async function writeRows(db: Db, designId: string, storeId: string, record: DesignRecord, partIds: Set<string>) {
+/** 配置の行を作る */
+async function writeRows(db: Db, designId: string, record: DesignRecord, partIds: Set<string>) {
   const partId = (code: string) => {
     if (!partIds.has(code)) throw new Error(`パーツが見つかりません（${code}）。`); // partIdsFor で確かめたあとなので、ふつうは起きない
     return code;
@@ -117,19 +116,16 @@ async function writeRows(db: Db, designId: string, storeId: string, record: Desi
     await db.placement.createMany({
       data: record.placements.map((p) => ({
         designId,
-        storeId,
         partId: partId(p.code),
         seqNo: p.seqNo,
         positionX: p.positionX,
+        positionY: p.positionY,
         positionZ: p.positionZ,
         rotationX: p.rotationX,
         rotationY: p.rotationY,
         color: p.color,
       })),
     });
-  }
-  if (record.fillingCodes.length > 0) {
-    await db.designFilling.createMany({ data: record.fillingCodes.map((code) => ({ designId, storeId, partId: partId(code) })) });
   }
 }
 
@@ -148,7 +144,7 @@ export async function createDesign(db: PrismaClient, input: { storeSlug: unknown
       data: { storeId, ...columnsOf(record), editTokenHash: tokenHash, createdAt: now, updatedAt: now },
       select: { id: true, version: true },
     });
-    await writeRows(tx, created.id, storeId, record, partIds);
+    await writeRows(tx, created.id, record, partIds);
     return { designId: created.id, version: created.version, editToken: token };
   }, TX_OPTIONS);
 }
@@ -165,20 +161,16 @@ export async function getDesign(db: PrismaClient, input: { storeSlug: unknown; d
       spongeColor: true,
       creamColor: true,
       messageText: true,
-      borderStyle: true,
-      nappe: true,
       placements: {
         orderBy: { seqNo: "asc" },
-        select: { seqNo: true, positionX: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true },
+        select: { seqNo: true, positionX: true, positionY: true, positionZ: true, rotationX: true, rotationY: true, color: true, partId: true },
       },
-      fillings: { select: { partId: true } },
     },
   });
   try {
     const design = designFromRecord({
       ...row,
       placements: row.placements.map(({ partId, ...p }) => ({ ...p, code: partId })),
-      fillingCodes: row.fillings.map((f) => f.partId),
     });
     return { designId, version: row.version, design };
   } catch (error) {
@@ -214,10 +206,9 @@ export async function updateDesign(
     });
     if (updated.count === 0) throw new DesignError("version_conflict", "別のタブで変更されています。保存済みデザインを開き直してください。");
 
-    // 配置と中のフルーツは、いったん全部消して作り直す（prototype と同じ）
+    // 配置は、いったん全部消して作り直す（prototype と同じ）
     await tx.placement.deleteMany({ where: { designId } });
-    await tx.designFilling.deleteMany({ where: { designId } });
-    await writeRows(tx, designId, storeId, record, partIds);
+    await writeRows(tx, designId, record, partIds);
     return { designId, version: expectedVersion + 1 };
   }, TX_OPTIONS);
 }

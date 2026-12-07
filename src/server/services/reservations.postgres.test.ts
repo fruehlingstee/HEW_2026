@@ -41,8 +41,7 @@ async function withTestStore(run: (prisma: PrismaClient, storeId: string, date: 
     await prisma.orderStatusLog.deleteMany({ where: { order: { storeId } } });
     await prisma.capacityHold.deleteMany({ where: { storeId } });
     await prisma.order.deleteMany({ where: { storeId } });
-    await prisma.designFilling.deleteMany({ where: { storeId } });
-    await prisma.placement.deleteMany({ where: { storeId } });
+    await prisma.placement.deleteMany({ where: { design: { storeId } } });
     await prisma.design.deleteMany({ where: { storeId } });
     await prisma.part.deleteMany({ where: { storeId } });
     await prisma.dailyCapacity.deleteMany({ where: { storeId } });
@@ -120,7 +119,6 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
     } finally {
       if (designId) {
         await prisma.placement.deleteMany({ where: { designId } });
-        await prisma.designFilling.deleteMany({ where: { designId } });
         await prisma.design.deleteMany({ where: { id: designId } });
       }
       await prisma.$disconnect();

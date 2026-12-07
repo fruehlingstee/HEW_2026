@@ -248,8 +248,6 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 | 項目 | prototype | 今のリポジトリ |
 |---|---|---|
 | ID の形 | UUID v4 | CUID（`@default(cuid())`、`plan/status.md` も CUID） |
-| 中のフルーツ・外周デコ・ナッペの持ち方 | 配置（`placements`）の行。パーツの `kind` が `filling`・`border_band`・`nappe` | 別の表 `design_fillings`、`designs.border_style`・`designs.nappe` の列 |
-| 配置の座標・向きの単位 | メートル（画面の値 × ケーキの半径〔m〕÷ 171。5号は半径 0.075 m）・ラジアン | 画面の値のまま・度（補完案 G-8） |
 | 受取番号の連番を振るとき | 注文を作ったとき | 支払いが確定したとき（#49） |
 | 注文の番号 | 受取番号（`MMDD-NNN`）だけ | 受取番号のほかに `orders.order_number`（`YYYYMMDD-0001`、#48） |
 | 注文明細の並び順 | 商品マスタ（`parts`）に入っている順 | 本体・飾り・色の追加料金・プレート・中のフルーツ・外周デコ・ナッペの順（`priceOrder`） |
@@ -266,12 +264,10 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 
 ### 今のリポジトリにあって、prototype にないもの
 
-- 表：`design_fillings`・`platform_fees`
+- 表：`platform_fees`
 - 列：
   - `stores.min_lead_days`・`stores.max_advance_days`・`stores.order_cutoff_time`（#46）
   - `orders.order_number`（#48）
-  - `placements.store_id`
-  - `designs.border_style`・`designs.nappe`
   - `designs.edit_token_hash`（#38。会員の表がまだないので、prototype のゲスト用 Cookie の代わりに使っている）
   - `refunds.rate_bps`・`refunds.last_error`
   - `email_deliveries.last_error`
