@@ -192,10 +192,8 @@ erDiagram
     text provider_refund_id "NULL可"
     text idempotency_key UK
     enum status
-    int rate_bps
     int amount
     text reason
-    text last_error "NULL可"
     timestamptz created_at
   }
   webhook_events {
@@ -260,7 +258,6 @@ erDiagram
 | `orders` | `order_number` を足す（一意・空を許さない・形は CHECK 制約で YYYYMMDD-0001） | 人が読める注文番号。照会 URL にも使う（#48、open-questions B-10） |
 | `designs` | `cake_size` を足す | 5号・6号（補完案 G-1） |
 | `capacity_holds`・`payments`・`refunds`・`webhook_events`・`email_deliveries` | `status` を文字列から選択肢（enum）にする | 決まっていない値をDBで止める |
-| `refunds` | `rate_bps`・`last_error` を足す | 返金率と失敗の記録（企画書の返金の決まり） |
 | `email_deliveries` | `last_error` を足す | 送信の失敗の記録 |
 | `platform_fees` | 新しい表 | 返金後に店舗へ残る金額の3%（v4に未収録） |
 | `order_access_tokens` | `token_hash` を SHA-256 の16進64文字だけにする CHECK 制約 | 生のトークンを保存できなくする（#49） |

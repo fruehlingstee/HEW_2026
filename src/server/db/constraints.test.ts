@@ -216,8 +216,8 @@ describe("CHECK 制約", () => {
      VALUES ('i', 'order-1', 1, 'standard', '苺', ${unit}, ${quantity}, ${total})`;
   const hold = (status: string, expiresAt: string) =>
     `INSERT INTO capacity_holds (id, order_id, store_id, pickup_date, points, status, expires_at) VALUES ('h', 'order-1', 'demo-store', '2026-12-24', 1, '${status}', ${expiresAt})`;
-  const refund = (rateBps: number, amount: number, status: string) =>
-    `INSERT INTO refunds (id, payment_id, provider, idempotency_key, rate_bps, amount, reason, status) VALUES ('r', 'pay-1', 'stripe', 'k', ${rateBps}, ${amount}, '理由', '${status}')`;
+  const refund = (amount: number, status: string) =>
+    `INSERT INTO refunds (id, payment_id, provider, idempotency_key, amount, reason, status) VALUES ('r', 'pay-1', 'local_simulator', 'k', ${amount}, '理由', '${status}')`;
   // SHA-256 の16進64文字の見本
   const HASH = "0123456789abcdef".repeat(4);
   const token = (tokenHash: string) =>
@@ -241,7 +241,8 @@ describe("CHECK 制約", () => {
     for (const status of ["confirmed", "expired", "released"]) {
       expect(await rejectionOf(`DELETE FROM capacity_holds; ${hold(status, "now()")}`)).toBe("");
     }
-    expect(await rejectionOf(refund(0, 0, "not_refundable"))).toBe("");
+    expect(await rejectionOf(refund(0, "not_refundable"))).toBe("");
+    expect(await rejectionOf(`DELETE FROM refunds; ${refund(1889, "succeeded")}`)).toBe("");
     expect(await rejectionOf(token(HASH))).toBe("");
     expect(await rejectionOf(`INSERT INTO designs (id, store_id, sponge_color, cream_color, edit_token_hash, updated_at) VALUES ('d2', 'demo-store', '#E8C795', '#FFFFFF', '${HASH}', now())`)).toBe("");
     expect(await rejectionOf(rateLimit(HASH, 31, "now() + interval '15 minutes'"))).toBe("");
@@ -261,8 +262,11 @@ describe("CHECK 制約", () => {
     { label: "数量0の明細", sql: item(150, 0, 0), constraint: "order_items_amounts_check" },
     { label: "曜日 7", sql: `INSERT INTO store_weekly_capacity (store_id, weekday, capacity_points) VALUES ('demo-store', 7, 5)`, constraint: "store_weekly_capacity_weekday_check" },
     { label: "期限のない仮確保", sql: hold("active", "NULL"), constraint: "capacity_holds_expires_check" },
-    { label: "返金不可なのに金額がある", sql: refund(0, 100, "not_refundable"), constraint: "refunds_not_refundable_check" },
-    { label: "返金率 150%", sql: refund(15000, 100, "pending"), constraint: "refunds_amount_check" },
+    { label: "返金不可なのに金額がある", sql: refund(100, "not_refundable"), constraint: "refunds_not_refundable_check" },
+    { label: "返金額がマイナス", sql: refund(-1, "succeeded"), constraint: "refunds_amount_check" },
+    // 返金の状態は prototype と同じ2つだけ（#58）
+    { label: "返金の状態が pending", sql: refund(0, "pending"), constraint: "invalid input value for enum refund_status" },
+    { label: "返金の状態が failed", sql: refund(0, "failed"), constraint: "invalid input value for enum refund_status" },
     { label: "生のトークン（base64url 43文字）を保存する", sql: token("q5W0dA3bJr9xYk2LmN8pQs7TuVw1XyZ4aBcDeFgHiJk"), constraint: "order_access_tokens_token_hash_check" },
     { label: "編集用の合い札を生のまま保存する（#38）", sql: design("edit_token_hash", "'q5W0dA3bJr9xYk2LmN8pQs7TuVw1XyZ4aBcDeFgHiJk'"), constraint: "designs_edit_token_hash_check" },
     { label: "回数制限のキーに生の IP を入れる", sql: rateLimit("203.0.113.5", 1), constraint: "rate_limits_key_hash_check" },

@@ -252,7 +252,7 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 | 注文の番号 | 受取番号（`MMDD-NNN`）だけ | 受取番号のほかに `orders.order_number`（`YYYYMMDD-0001`、#48） |
 | 注文明細の並び順 | 商品マスタ（`parts`）に入っている順 | 本体・飾り・色の追加料金・プレート・中のフルーツ・外周デコ・ナッペの順（`priceOrder`） |
 | メールの状態 | `simulated`（送ったことにする） | `pending`・`sent`・`failed` |
-| 返金・Webhook の状態 | 使う値は返金が `succeeded`・`not_refundable`、Webhook が `processed` | 選択肢（enum）がもっと多い（`pending`・`failed`・`received`・`ignored` など） |
+| Webhook の状態 | 使う値は `processed` | 選択肢（enum）がもっと多い（`received`・`failed`・`ignored`） |
 | 「仮確保」という言葉 | 仮確保 | `plan/` の3ファイルに「仮押さえ」。コードは仮確保にそろえた（最初のマイグレーションのコメントは、当て済みなので書き換えない） |
 | 古い状態の図 | `pending` から行けるのは `confirmed`・`expired`・`cancelled` | `plan/issue-reference/06-business-logic.md` では `pending` から `rejected` にも行ける |
 
@@ -260,7 +260,7 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 
 - 会員・店舗の所属・公開・お気に入り・デモの10表（`users`・`user_profiles`・`password_credentials`・`auth_sessions`・`auth_action_tokens`・`user_consents`・`store_memberships`・`design_publications`・`design_likes`・`demo_sessions`）
 - それらを指す列：`designs.user_id`・`designs.forked_from_publication_id`・`designs.demo_session_id`・`orders.user_id`・`orders.demo_session_id`・`order_status_logs.actor_user_id`・`email_deliveries.user_id`
-- `order_status_logs.actor_type` の `store`（店舗が状態を変える処理がまだない）
+- メールの記録（`email_deliveries`）を作る処理。受付・キャンセル・却下・受取可能のとき（#60）
 
 ### 今のリポジトリにあって、prototype にないもの
 
@@ -269,5 +269,4 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
   - `stores.min_lead_days`・`stores.max_advance_days`・`stores.order_cutoff_time`（#46）
   - `orders.order_number`（#48）
   - `designs.edit_token_hash`（#38。会員の表がまだないので、prototype のゲスト用 Cookie の代わりに使っている）
-  - `refunds.rate_bps`・`refunds.last_error`
   - `email_deliveries.last_error`

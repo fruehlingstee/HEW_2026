@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PrismaClient } from "../../generated/prisma/client";
 import { resetToSeed, startTestDatabase, type TestDatabase } from "../db/test-database";
 import { getPickupAvailability } from "./pickup-availability";
-import { confirmReservation, releaseReservation, reservePickup, type ReserveInput } from "./reservations";
+import { cancelOrder } from "./cancellations";
+import { confirmReservation, reservePickup, type ReserveInput } from "./reservations";
 
 // メモリ上の PostgreSQL（pglite）をアプリと同じ Prisma でつなぐ（src/server/db/test-database.ts）。
 // pglite は接続が1つなので、ここでの「同時」は1件ずつ順に処理される。本物の同時実行は reservations.postgres.test.ts で試す。
@@ -89,34 +90,6 @@ describe("15分の仮確保", () => {
   });
 });
 
-describe("解放", () => {
-  it("お客さまの中断で解放（released）すると、空きが戻り、注文は取り消しになる（期限の時刻は残す）", async () => {
-    const reservation = await reservePickup(prisma, input(), NOW);
-    expect(await releaseReservation(prisma, reservation.orderId, minutes(2))).toEqual({ released: true });
-    expect(await statusOf(reservation.orderId)).toEqual({ order: "cancelled", hold: { status: "released", expiresAt: minutes(15) }, logs: ["-→pending", "pending→cancelled"] });
-    expect(await remainingOn(DATE, minutes(2))).toBe(5);
-  });
-
-  it("2回呼んでも、2回目は何もしない（空きが増えすぎない）", async () => {
-    const a = await reservePickup(prisma, input(), NOW);
-    await reservePickup(prisma, input(), NOW);
-    await releaseReservation(prisma, a.orderId, minutes(2));
-    expect(await releaseReservation(prisma, a.orderId, minutes(3))).toEqual({ released: false });
-    expect(await remainingOn(DATE, minutes(3))).toBe(4);
-    expect((await statusOf(a.orderId)).logs).toEqual(["-→pending", "pending→cancelled"]);
-  });
-
-  it("期限が切れたあとの中断は何もしない（期限切れのまま）", async () => {
-    const reservation = await reservePickup(prisma, input(), NOW);
-    expect(await releaseReservation(prisma, reservation.orderId, minutes(16))).toEqual({ released: false });
-    expect(await statusOf(reservation.orderId)).toEqual({ order: "expired", hold: { status: "expired", expiresAt: minutes(15) }, logs: ["-→pending", "pending→expired"] });
-  });
-
-  it("ない注文はエラー", async () => {
-    await expect(releaseReservation(prisma, "no-such-order", NOW)).rejects.toMatchObject({ code: "not_found" });
-  });
-});
-
 describe("確定（決済の成功）", () => {
   it("仮確保を確定（confirmed）に移し、注文を confirmed にする（期限の時刻は残す）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
@@ -135,7 +108,6 @@ describe("確定（決済の成功）", () => {
     const reservation = await reservePickup(prisma, input(), NOW);
     await confirmReservation(prisma, reservation.orderId, minutes(5));
     expect(await remainingOn(DATE, minutes(60))).toBe(4);
-    expect(await releaseReservation(prisma, reservation.orderId, minutes(60))).toEqual({ released: false });
     expect((await statusOf(reservation.orderId)).hold.status).toBe("confirmed");
   });
 
@@ -155,7 +127,7 @@ describe("確定（決済の成功）", () => {
 
   it("お客さまが取り消した注文は確定しない（order_closed）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
-    await releaseReservation(prisma, reservation.orderId, minutes(1));
+    await cancelOrder(prisma, { orderId: reservation.orderId, status: "cancelled", actor: "customer" }, minutes(1));
     await expect(confirmReservation(prisma, reservation.orderId, minutes(2))).rejects.toMatchObject({ code: "order_closed" });
   });
 });
@@ -185,7 +157,7 @@ describe("受取番号（#49）", () => {
   it("確定していない注文（決済待ち・取り消し）には振らない", async () => {
     const pending = await reservePickup(prisma, input(), NOW);
     const cancelled = await reservePickup(prisma, input(), NOW);
-    await releaseReservation(prisma, cancelled.orderId, minutes(1));
+    await cancelOrder(prisma, { orderId: cancelled.orderId, status: "cancelled", actor: "customer" }, minutes(1));
     expect([await sequenceOf(pending.orderId), await sequenceOf(cancelled.orderId)]).toEqual([null, null]);
   });
 
