@@ -7,11 +7,12 @@ import { pickupWindow } from "../../domain/pickup-dates";
 import { PrismaClient } from "../../generated/prisma/client";
 import { cancelOrder } from "./cancellations";
 import { createDesign, updateDesign } from "./designs";
+import { advanceOrder } from "./order-status";
 import { settlePayment } from "./payments";
 import { consumeRateLimit } from "./rate-limits";
 import { confirmReservation, reservePickup } from "./reservations";
 
-// 本物の PostgreSQL で、10本の接続から同時に処理し、ロックや1文での数え方が本当に効くかを確かめる（Issue #38・#47・#49・#50・#58 の統合テスト）。
+// 本物の PostgreSQL で、10本の接続から同時に処理し、ロックや1文での数え方が本当に効くかを確かめる（Issue #38・#47・#49・#50・#58・#60 の統合テスト）。
 // pglite は接続が1つなので、同時実行はここでしか確かめられない。
 // ふだんの npm test と CI では動かない（飛ばす）。動かすときは、開発用の DB（Production ではない）を .env.local の DIRECT_URL に書き、
 // マイグレーションを当ててから（npm.cmd run db:deploy）
@@ -109,6 +110,17 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(await prisma.orderStatusLog.count({ where: { orderId: reserved.orderId, toStatus: "cancelled" } })).toBe(1);
       expect(await prisma.refund.count({ where: { payment: { orderId: reserved.orderId } } })).toBe(1);
       expect(await prisma.emailDelivery.count({ where: { orderId: reserved.orderId, template: "order_cancelled" } })).toBe(1);
+    }), 120_000);
+
+  it("「製造中にする」が同時に10回押されても、変わるのは1回だけ（#60・#53）", () =>
+    withTestStore(async (prisma, storeId, date) => {
+      const reserved = await reservePickup(prisma, reservation(storeId, date, 0));
+      await settlePayment(prisma, reserved.orderId, true);
+      const results = await Promise.allSettled(Array.from({ length: 10 }, () => advanceOrder(prisma, { orderId: reserved.orderId, status: "in_production", actor: "store" })));
+      const reasons = results.filter((r) => r.status === "rejected").map((r) => (r as PromiseRejectedResult).reason?.code ?? String((r as PromiseRejectedResult).reason));
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(reasons).toEqual(Array(9).fill("not_allowed"));
+      expect(await prisma.orderStatusLog.count({ where: { orderId: reserved.orderId, toStatus: "in_production" } })).toBe(1);
     }), 120_000);
 
   it("同じ版のデザインを同時に10回保存しても、通るのは1回だけ（#38）", async () => {

@@ -7,10 +7,10 @@ type Tx = Prisma.TransactionClient;
 
 /**
  * 注文のメールの種類（prototype と同じ名前）。
- * order_confirmed＝受付（支払いの成功）、order_cancelled＝キャンセル、order_rejected＝店舗の却下。
- * 受取可能（order_ready）は、店舗が状態を変える処理（#53）と一緒に足す。
+ * order_confirmed＝受付（支払いの成功）、order_cancelled＝キャンセル、order_rejected＝店舗の却下、
+ * order_ready＝受取可能（店舗が状態を進めたとき。order-status.ts）。
  */
-export type OrderMailTemplate = "order_confirmed" | "order_cancelled" | "order_rejected";
+export type OrderMailTemplate = "order_confirmed" | "order_cancelled" | "order_rejected" | "order_ready";
 
 /** 同じメールを二重に記録しないためのキー（prototype と同じ形） */
 export const mailDedupeKey = (orderId: string, template: OrderMailTemplate) => `${orderId}:${template}`;

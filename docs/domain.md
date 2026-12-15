@@ -259,7 +259,6 @@ prototype の `er02.dbml` にある、各表の Note をもとに、言葉を補
 
 - 会員・店舗の所属・公開・お気に入り・デモの10表（`users`・`user_profiles`・`password_credentials`・`auth_sessions`・`auth_action_tokens`・`user_consents`・`store_memberships`・`design_publications`・`design_likes`・`demo_sessions`）
 - それらを指す列：`designs.user_id`・`designs.forked_from_publication_id`・`designs.demo_session_id`・`orders.user_id`・`orders.demo_session_id`・`order_status_logs.actor_user_id`・`email_deliveries.user_id`
-- 受取可能（`order_ready`）のメールの記録。店舗が状態を変える処理（#53）がまだないため。受付・キャンセル・却下のメールの記録は #60 で移した
 
 ### 今のリポジトリにあって、prototype にないもの
 
