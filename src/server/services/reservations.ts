@@ -1,4 +1,4 @@
-// 予約枠の15分の仮確保・期限切れ・解放・確定（Issue #47）。確定のときに受取番号を振る（#49）。
+// 予約枠の15分の仮確保・期限切れ・確定（Issue #47）。確定のときに受取番号を振る（#49）。取り消し・却下での解放は cancellations.ts（#58）。
 // 枠の状態は prototype と同じ4つ：active（仮確保中）→ confirmed（確定）／expired（15分切れ）／released（キャンセル）。
 // 期限切れ（expired）は終わり。あとから支払いが来ても確定しない（prototype の settlePayment と同じ）。
 // #32 の流れのとおり、その日の daily_capacity の行を SELECT … FOR UPDATE でロックし、同じ日の処理を1件ずつにする。
@@ -193,8 +193,8 @@ async function findReservation(db: Tx | PrismaClient, idempotencyKey: string): P
   return { orderId: order.id, orderNumber: order.orderNumber, holdId: order.capacityHold.id, expiresAt: order.capacityHold.expiresAt, status: order.status, replayed: true };
 }
 
-/** 仮確保の持ち主と日付を調べ、その日の行をロックしてから、今の状態を読み直す */
-async function lockHold(tx: Tx, orderId: string) {
+/** 仮確保の持ち主と日付を調べ、その日の行をロックしてから、今の状態を読み直す（取り消し・却下の cancellations.ts でも使う） */
+export async function lockHold(tx: Tx, orderId: string) {
   const found = await tx.capacityHold.findUnique({ where: { orderId }, select: { storeId: true, pickupDate: true } });
   if (!found) throw new ReservationError("not_found", "予約が見つかりません。");
   const date = fromDbDate(found.pickupDate);
@@ -220,27 +220,6 @@ export type Confirmation = {
   /** 受取番号（例 1210-023）。2回目の Webhook でも、1回目に振った番号を返す */
   pickupNumber: string | null;
 };
-
-/**
- * 決済待ちの注文をお客さまが取り消し、仮確保を解放する（prototype の transitionOrder の pending → cancelled）。
- * 枠は released、注文は cancelled にし、支払い待ち・失敗の決済は取り消す（cancelled）。期限の日時は残す。
- * 仮確保中（active）でなければ何もしない（2回呼んでも空きが増えすぎない）。期限が切れていれば、先に期限切れにする（取り消さない）。
- * 決済の失敗では解放しない（prototype と同じく、15分のうちならもう一度支払える）。
- */
-export async function releaseReservation(db: PrismaClient, orderId: string, now: Date = new Date()): Promise<{ released: boolean }> {
-  return db.$transaction(async (tx) => {
-    const { storeId } = await lockHold(tx, orderId);
-    await expireStaleReservations(tx, storeId, now);
-    const hold = await tx.capacityHold.findUniqueOrThrow({ where: { orderId }, select: { id: true, status: true } });
-    const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
-    if (hold.status !== "active" || order.status !== "pending") return { released: false };
-    await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "released" } });
-    await tx.order.update({ where: { id: orderId }, data: { status: "cancelled" } });
-    await tx.orderStatusLog.create({ data: { orderId, fromStatus: "pending", toStatus: "cancelled", actorType: "customer", reason: "お客さまの中断", createdAt: now } });
-    await tx.payment.updateMany({ where: { orderId, status: { in: ["pending", "failed"] } }, data: { status: "cancelled" } });
-    return { released: true };
-  }, TX_OPTIONS);
-}
 
 /**
  * 決済の成功で、仮確保を確定に移し、注文を confirmed にして、受取番号を振る（#49）。2回目では何もしない。

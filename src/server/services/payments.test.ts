@@ -3,7 +3,8 @@ import type { PrismaClient } from "../../generated/prisma/client";
 import { resetToSeed, startTestDatabase, type TestDatabase } from "../db/test-database";
 import { getPickupAvailability } from "./pickup-availability";
 import { PAYMENT_PROVIDER, paymentIdempotencyKey, settlePayment } from "./payments";
-import { releaseReservation, reservePickup, type ReserveInput } from "./reservations";
+import { cancelOrder } from "./cancellations";
+import { reservePickup, type ReserveInput } from "./reservations";
 
 // メモリ上の PostgreSQL（pglite）をアプリと同じ Prisma でつなぐ（src/server/db/test-database.ts）。
 // 模擬決済なので、外の決済サービスの偽物はいらない。
@@ -126,7 +127,7 @@ describe("模擬決済（購入確定）", () => {
 
   it("取り消し済みの注文・ない注文には支払えない", async () => {
     const orderId = await newOrder();
-    await releaseReservation(prisma, orderId, minutes(1));
+    await cancelOrder(prisma, { orderId: orderId, status: "cancelled", actor: "customer" }, minutes(1));
     await expect(settlePayment(prisma, orderId, true, minutes(2))).rejects.toMatchObject({ code: "not_payable" });
     await expect(settlePayment(prisma, "no-such-order", true, minutes(2))).rejects.toMatchObject({ code: "not_found" });
     expect(await prisma.payment.count()).toBe(0);
@@ -142,7 +143,7 @@ describe("模擬決済（購入確定）", () => {
   it("失敗のあとお客さまが中断すると、枠が空き、決済は取り消し（cancelled）になる（prototype と同じ）", async () => {
     const orderId = await newOrder();
     await settlePayment(prisma, orderId, false, minutes(2));
-    expect(await releaseReservation(prisma, orderId, minutes(3))).toEqual({ released: true });
+    expect(await cancelOrder(prisma, { orderId, status: "cancelled", actor: "customer" }, minutes(3))).toMatchObject({ status: "cancelled", refund: { paid: false, amount: 0 } });
     expect(await stateOf(orderId)).toEqual({ order: "cancelled", hold: "released", payment: "cancelled", logs: ["-→pending", "pending→cancelled"] });
     expect(await remainingOn(DATE, minutes(3))).toBe(5);
   });
