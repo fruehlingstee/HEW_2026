@@ -90,6 +90,21 @@ describe("15分の仮確保", () => {
   });
 });
 
+describe("履歴の理由（prototype と同じ文）", () => {
+  it("注文を作った・支払いが成功した・期限が切れたときの理由と操作した人", async () => {
+    const confirmed = await reservePickup(prisma, input(), NOW);
+    await confirmReservation(prisma, confirmed.orderId, minutes(5));
+    const expired = await reservePickup(prisma, input(), NOW);
+    await reservePickup(prisma, input(), minutes(16)); // 次の予約のときに期限切れになる
+    const logsOf = async (orderId: string) =>
+      (await prisma.orderStatusLog.findMany({ where: { orderId }, orderBy: { createdAt: "asc" }, select: { toStatus: true, actorType: true, reason: true } })).map(
+        (l) => `${l.toStatus}（${l.actorType}：${l.reason}）`,
+      );
+    expect(await logsOf(confirmed.orderId)).toEqual(["pending（customer：デモ注文作成・構成固定）", "confirmed（system：模擬Webhookで支払い成功）"]);
+    expect(await logsOf(expired.orderId)).toEqual(["pending（customer：デモ注文作成・構成固定）", "expired（system：15分の仮確保期限が終了）"]);
+  });
+});
+
 describe("確定（決済の成功）", () => {
   it("仮確保を確定（confirmed）に移し、注文を confirmed にする（期限の時刻は残す）", async () => {
     const reservation = await reservePickup(prisma, input(), NOW);
