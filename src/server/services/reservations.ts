@@ -100,7 +100,7 @@ export async function expireStaleReservations(tx: Tx, storeId: string, now: Date
   if (pending.length > 0) {
     await tx.order.updateMany({ where: { id: { in: pending.map((o) => o.id) }, status: "pending" }, data: { status: "expired" } });
     await tx.orderStatusLog.createMany({
-      data: pending.map((o) => ({ orderId: o.id, fromStatus: "pending" as const, toStatus: "expired" as const, actorType: "system", reason: `仮確保の期限（${HOLD_MINUTES}分）切れ`, createdAt: now })),
+      data: pending.map((o) => ({ orderId: o.id, fromStatus: "pending" as const, toStatus: "expired" as const, actorType: "system", reason: `${HOLD_MINUTES}分の仮確保期限が終了`, createdAt: now })),
     });
   }
   await tx.payment.updateMany({ where: { orderId: { in: orderIds }, status: "pending" }, data: { status: "cancelled" } });
@@ -165,7 +165,7 @@ export async function reserveInTransaction(tx: Tx, input: ReserveInput, now: Dat
     },
   });
   const hold = await tx.capacityHold.create({ data: { orderId: order.id, storeId, pickupDate: toDbDate(pickupDate), points, expiresAt } });
-  await tx.orderStatusLog.create({ data: { orderId: order.id, fromStatus: null, toStatus: "pending", actorType: "customer", reason: "受取日の枠を仮確保", createdAt: now } });
+  await tx.orderStatusLog.create({ data: { orderId: order.id, fromStatus: null, toStatus: "pending", actorType: "customer", reason: "デモ注文作成・構成固定", createdAt: now } });
   return { orderId: order.id, orderNumber, holdId: hold.id, expiresAt, status: "pending", replayed: false };
 }
 
@@ -243,6 +243,6 @@ export async function confirmInTransaction(tx: Tx, orderId: string, now: Date): 
   const pickupSequence = await nextPickupSequence(tx, storeId, date);
   await tx.capacityHold.update({ where: { id: hold.id }, data: { status: "confirmed" } });
   await tx.order.update({ where: { id: orderId }, data: { status: "confirmed", pickupSequence } });
-  await tx.orderStatusLog.create({ data: { orderId, fromStatus: "pending", toStatus: "confirmed", actorType: "system", reason: "模擬決済の成功", createdAt: now } });
+  await tx.orderStatusLog.create({ data: { orderId, fromStatus: "pending", toStatus: "confirmed", actorType: "system", reason: "模擬Webhookで支払い成功", createdAt: now } });
   return { confirmed: true, pickupNumber: formatPickupNumber(date, pickupSequence) };
 }

@@ -69,7 +69,7 @@ describe("お客さまの取り消し（支払い前）", () => {
       order: "cancelled",
       hold: "released",
       payment: null,
-      logs: ["-→pending（customer：受取日の枠を仮確保）", "pending→cancelled（customer：支払い前の取り消し）"],
+      logs: ["-→pending（customer：デモ注文作成・構成固定）", "pending→cancelled（customer：支払い前の取り消し）"],
     });
     expect(await prisma.refund.count()).toBe(0);
     expect(await remainingOn(minutes(2))).toBe(5);

@@ -75,8 +75,8 @@ describe("店舗が状態を進める", () => {
       hold: "confirmed",
       payment: "succeeded",
       logs: [
-        "-→pending（customer：受取日の枠を仮確保）",
-        "pending→confirmed（system：模擬決済の成功）",
+        "-→pending（customer：デモ注文作成・構成固定）",
+        "pending→confirmed（system：模擬Webhookで支払い成功）",
         "confirmed→in_production（store：画面操作）",
         "in_production→ready（store：画面操作）",
         "ready→completed（store：画面操作）",

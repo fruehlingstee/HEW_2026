@@ -65,7 +65,7 @@ describe("模擬決済（購入確定）", () => {
     const events = await prisma.webhookEvent.findMany({ where: { paymentId: result.paymentId } });
     expect(events).toEqual([expect.objectContaining({ provider: PAYMENT_PROVIDER, eventType: "payment.succeeded", status: "processed", processedAt: minutes(2) })]);
     const log = await prisma.orderStatusLog.findFirstOrThrow({ where: { orderId, toStatus: "confirmed" } });
-    expect(log).toMatchObject({ actorType: "system", reason: "模擬決済の成功" });
+    expect(log).toMatchObject({ actorType: "system", reason: "模擬Webhookで支払い成功" });
     expect(await remainingOn(DATE, minutes(2))).toBe(4); // 確定した分は、期限が過ぎても枠を使ったまま
     expect(await remainingOn(DATE, minutes(30))).toBe(4);
   });
