@@ -3,6 +3,7 @@
 // お金は動かず、カードの情報も扱わない。決済サービスの欄（provider）には "local_simulator" と記録する（prototype と同じ）。
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "../../generated/prisma/client";
+import { recordOrderMail } from "./order-mails";
 import { ReservationError, TX_OPTIONS, confirmInTransaction } from "./reservations";
 
 export const PAYMENT_PROVIDER = "local_simulator";
@@ -43,6 +44,7 @@ export type SettledPayment = {
  *   2. 成功・失敗を記録する（決済待ちか、前の試みが失敗した行だけ。成功済みの行は変えない）
  *   3. 模擬 Webhook を記録する（本物の決済サービスなら届く知らせの代わり。prototype と同じく記録だけ）
  *   4. 成功なら、仮確保と注文を確定し、受取番号を振る（その日の行をロックして1件ずつ）
+ *   5. 成功なら、受付のメール（order_confirmed）を記録する（#60。prototype と同じく送ったことにする）
  */
 export async function settlePayment(db: PrismaClient, orderId: string, success: boolean, now: Date = new Date()): Promise<SettledPayment> {
   return db.$transaction(async (tx) => {
@@ -90,6 +92,8 @@ export async function settlePayment(db: PrismaClient, orderId: string, success: 
     //    そのときはエラーを投げて、1〜3も取り消す（模擬決済なので、お金は動いていない）
     try {
       const confirmation = await confirmInTransaction(tx, orderId, now);
+      // 5. メールの記録。確定と同じトランザクションなので、確定が戻ればメールの記録も残らない
+      await recordOrderMail(tx, orderId, "order_confirmed", now);
       return { paymentId: payment.id, status, pickupNumber: confirmation.pickupNumber };
     } catch (error) {
       if (error instanceof ReservationError) throw new PaymentError("not_payable", NOT_PAYABLE);

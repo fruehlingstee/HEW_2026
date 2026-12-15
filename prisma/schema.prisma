@@ -405,11 +405,9 @@ enum WebhookEventStatus {
   @@map("webhook_event_status")
 }
 
-/// メールの送信の状態
+/// メールの状態。prototype と同じく、実際には送らず「送ったことにする」記録だけ（#60）
 enum EmailDeliveryStatus {
-  pending // 送る前
-  sent // 送った
-  failed // 送れなかった
+  simulated // 送ったことにする
 
   @@map("email_delivery_status")
 }
@@ -492,12 +490,11 @@ model EmailDelivery {
   template       String
   /// 同じメールを二重に送らないためのキー（注文 ID とメールの種類など）
   dedupeKey      String              @unique @map("dedupe_key")
-  status         EmailDeliveryStatus @default(pending)
+  status         EmailDeliveryStatus
   attemptCount   Int                 @default(0) @map("attempt_count")
   sentAt         DateTime?           @map("sent_at") @db.Timestamptz(3)
   /// 送り先のメールアドレスの写し。保持期限を過ぎたら消す
   recipientEmail String?             @map("recipient_email")
-  lastError      String?             @map("last_error")
   createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
 
   order Order? @relation(fields: [orderId], references: [id], onDelete: Restrict)

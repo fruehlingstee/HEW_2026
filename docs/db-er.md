@@ -216,7 +216,6 @@ erDiagram
     int attempt_count
     timestamptz sent_at "NULL可"
     text recipient_email "NULL可"
-    text last_error "NULL可"
     timestamptz created_at
   }
   platform_fees {
@@ -258,7 +257,6 @@ erDiagram
 | `orders` | `order_number` を足す（一意・空を許さない・形は CHECK 制約で YYYYMMDD-0001） | 人が読める注文番号。照会 URL にも使う（#48、open-questions B-10） |
 | `designs` | `cake_size` を足す | 5号・6号（補完案 G-1） |
 | `capacity_holds`・`payments`・`refunds`・`webhook_events`・`email_deliveries` | `status` を文字列から選択肢（enum）にする | 決まっていない値をDBで止める |
-| `email_deliveries` | `last_error` を足す | 送信の失敗の記録 |
 | `platform_fees` | 新しい表 | 返金後に店舗へ残る金額の3%（v4に未収録） |
 | `order_access_tokens` | `token_hash` を SHA-256 の16進64文字だけにする CHECK 制約 | 生のトークンを保存できなくする（#49） |
 | `designs` | `edit_token_hash` を足す（一意・NULL 可・SHA-256 の16進64文字だけの CHECK 制約） | 会員の表がまだないので、作ったときに渡す編集用の合い札で、読む人・更新する人を確かめる（#38。prototype のゲスト用 Cookie の代わり）。`share_token_hash` は使わない（共有はデザインを URL に埋め込む。prototype と同じ） |

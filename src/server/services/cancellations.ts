@@ -1,10 +1,12 @@
 // 注文の取り消し（お客さま・店舗）と店舗の却下、そのときの返金（Issue #58）。
 // prototype の database.ts の transitionOrder の取り消し・却下の部分と refundPreview を写した。
-// 返金は模擬（prototype と同じ）。お金は動かさず、返金の記録を refunds に1行残す。本物の返金（Stripe）は #59、メールは #60。
+// 返金は模擬（prototype と同じ）。お金は動かさず、返金の記録を refunds に1行残す。本物の返金（Stripe）は #59。
+// メールも prototype と同じく送ったことにして、記録だけ残す（#60、order-mails.ts）。
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { allowedStatuses } from "../../domain/order-transitions";
 import { refundQuote, type RefundQuote } from "../../domain/refund-policy";
+import { recordOrderMail } from "./order-mails";
 import { PAYMENT_PROVIDER } from "./payments";
 import { TX_OPTIONS, expireStaleReservations, lockHold } from "./reservations";
 
@@ -71,6 +73,7 @@ export type Cancellation = {
  *   3. 注文の状態を変え、履歴を残す（理由は返金の理由）
  *   4. 枠を解放する（released）
  *   5. 支払い済みなら、返金の記録を1行作る（返金なしでも金額0円で残す）。支払い前なら、決済を取り消す（cancelled）
+ *   6. キャンセル（order_cancelled）・却下（order_rejected）のメールを記録する（#60）
  */
 export async function cancelOrder(db: PrismaClient, input: CancelInput, now: Date = new Date()): Promise<Cancellation> {
   const { orderId, status, actor } = input;
@@ -112,6 +115,9 @@ export async function cancelOrder(db: PrismaClient, input: CancelInput, now: Dat
     } else {
       await tx.payment.updateMany({ where: { orderId, status: { in: ["pending", "failed"] } }, data: { status: "cancelled" } });
     }
+
+    // 6. メールの記録（prototype と同じく最後に）
+    await recordOrderMail(tx, orderId, `order_${status}`, now);
     return { orderId, status, refund };
   }, TX_OPTIONS);
 }

@@ -41,6 +41,7 @@ async function withTestStore(run: (prisma: PrismaClient, storeId: string, date: 
     await prisma.webhookEvent.deleteMany({ where: { payment: { order: { storeId } } } });
     await prisma.payment.deleteMany({ where: { order: { storeId } } });
     await prisma.orderStatusLog.deleteMany({ where: { order: { storeId } } });
+    await prisma.emailDelivery.deleteMany({ where: { order: { storeId } } });
     await prisma.capacityHold.deleteMany({ where: { storeId } });
     await prisma.order.deleteMany({ where: { storeId } });
     await prisma.placement.deleteMany({ where: { design: { storeId } } });
@@ -84,7 +85,7 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(results.map((r) => r.pickupNumber).sort()).toEqual([1, 2, 3, 4, 5].map((n) => `${mmdd}-00${n}`));
     }), 120_000);
 
-  it("「購入確定」が同時に10回押されても、確定は1回だけ（#50）", () =>
+  it("「購入確定」が同時に10回押されても、確定は1回だけ。受付のメールも1通（#50・#60）", () =>
     withTestStore(async (prisma, storeId, date) => {
       const reserved = await reservePickup(prisma, reservation(storeId, date, 0));
       const results = await Promise.allSettled(Array.from({ length: 10 }, () => settlePayment(prisma, reserved.orderId, true)));
@@ -94,9 +95,10 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(await prisma.orderStatusLog.count({ where: { orderId: reserved.orderId, toStatus: "confirmed" } })).toBe(1);
       expect(await prisma.payment.count({ where: { orderId: reserved.orderId } })).toBe(1);
       expect(await prisma.webhookEvent.count({ where: { payment: { orderId: reserved.orderId } } })).toBe(1);
+      expect(await prisma.emailDelivery.count({ where: { orderId: reserved.orderId, template: "order_confirmed" } })).toBe(1);
     }), 120_000);
 
-  it("取り消しが同時に10回押されても、取り消しは1回だけで、返金の記録は1行（#58）", () =>
+  it("取り消しが同時に10回押されても、取り消しは1回だけで、返金の記録は1行。キャンセルのメールも1通（#58・#60）", () =>
     withTestStore(async (prisma, storeId, date) => {
       const reserved = await reservePickup(prisma, reservation(storeId, date, 0));
       await settlePayment(prisma, reserved.orderId, true);
@@ -106,6 +108,7 @@ describe.skipIf(!enabled)("本物の PostgreSQL での同時実行", () => {
       expect(reasons).toEqual(Array(9).fill("not_allowed"));
       expect(await prisma.orderStatusLog.count({ where: { orderId: reserved.orderId, toStatus: "cancelled" } })).toBe(1);
       expect(await prisma.refund.count({ where: { payment: { orderId: reserved.orderId } } })).toBe(1);
+      expect(await prisma.emailDelivery.count({ where: { orderId: reserved.orderId, template: "order_cancelled" } })).toBe(1);
     }), 120_000);
 
   it("同じ版のデザインを同時に10回保存しても、通るのは1回だけ（#38）", async () => {
